@@ -317,6 +317,48 @@ class PreservePublishBaselineTests(unittest.TestCase):
         self.assertEqual("256GB|UFS 4.0", restored[1]["存储"])
         self.assertNotRegex(csv_text, r"游戏运行|首歌曲")
 
+    def test_cli_strips_correction_markers_from_restored_baseline(self) -> None:
+        """基线旧行残留的 ZOL '纠错' 按钮文字必须在 preserve 时被清洗（与 norm_rows 对齐）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            baseline = tmp_path / "baseline.json"
+            candidate = tmp_path / "candidate.json"
+            candidate_csv = tmp_path / "candidate.csv"
+            baseline.write_text(
+                json.dumps(
+                    [
+                        {
+                            "手机ID": "old-1",
+                            "型号": "多亲Qin3 ultra纠错",
+                            "品牌": "多亲纠错",
+                            "上市时间": "2025年07月纠错",
+                            "价格": "999纠错",
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            candidate.write_text(json.dumps([{"手机ID": "new-1"}]), encoding="utf-8")
+            candidate_csv.write_text("手机ID\nnew-1\n", encoding="utf-8")
+
+            result = subprocess.run(
+                [sys.executable, str(PRESERVE_SCRIPT), str(baseline), str(candidate), str(candidate_csv)],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            restored = json.loads(candidate.read_text(encoding="utf-8"))
+            csv_text = candidate_csv.read_text(encoding="utf-8-sig")
+
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        old_row = next(r for r in restored if r["手机ID"] == "old-1")
+        self.assertNotIn("纠错", old_row["型号"])
+        self.assertNotIn("纠错", old_row["品牌"])
+        self.assertNotIn("纠错", old_row["上市时间"])
+        self.assertNotIn("纠错", old_row["价格"])
+        self.assertNotRegex(csv_text, r"纠错")
+
 
 class WorkflowSafetyContractTests(unittest.TestCase):
     def test_machine_readable_workflow_expectations(self) -> None:

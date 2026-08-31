@@ -13,6 +13,7 @@ from typing import Any
 
 from merge_phones import (
     clean_spec_value,
+    clean_value,
     derive_brand_from_name,
     model_key,
     normalize_audited_published_headers,
@@ -228,6 +229,12 @@ def preserve_baseline(
         for field in ("内存", "存储"):
             if field in row:
                 row[field] = clean_spec_value(field, row[field])
+        # 基线旧行可能残留 ZOL 页面的"纠错"等按钮文字，统一清洗
+        # 与 norm_rows 的 clean_value 清洗范围对齐（品牌/型号/手机ID/上市时间/价格）
+        for field in ("品牌", "型号", "手机ID", "上市时间", "价格"):
+            val = row.get(field)
+            if isinstance(val, str) and "纠错" in val:
+                row[field] = clean_value(val)
         # 存量行差异文本也做源站残留清洗（差异文本曾用原始值输出，残留残留页面）
         if "交叉验证差异" in row and row["交叉验证差异"] not in (None, "-"):
             row["交叉验证差异"] = _strip_residue(str(row["交叉验证差异"]))
