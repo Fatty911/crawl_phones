@@ -235,6 +235,11 @@ def preserve_baseline(
             val = row.get(field)
             if isinstance(val, str) and "纠错" in val:
                 row[field] = clean_value(val)
+        # 品牌补填：基线旧行品牌为空时从型号推导（与 norm_rows 品牌回填逻辑对齐）
+        if not row.get("品牌") or str(row.get("品牌")).strip() in ("", "-"):
+            derived = derive_brand_from_name(str(row.get("型号") or ""))
+            if derived:
+                row["品牌"] = normalize_brand(derived)
         # 存量行差异文本也做源站残留清洗（差异文本曾用原始值输出，残留残留页面）
         if "交叉验证差异" in row and row["交叉验证差异"] not in (None, "-"):
             row["交叉验证差异"] = _strip_residue(str(row["交叉验证差异"]))

@@ -330,6 +330,10 @@ BRAND_PATTERNS = [
     ('黑鲨', ['黑鲨', 'black shark']),
     ('NZONE', ['nzone']),
     ('AGM', ['agm']),
+    ('康佳', ['康佳', 'konka']),
+    ('酷比', ['酷比', 'koobee']),
+    ('TCL', ['tcl']),
+    ('多亲', ['多亲', 'qin']),
     ('LG', ['lg ']),
 ]
 
