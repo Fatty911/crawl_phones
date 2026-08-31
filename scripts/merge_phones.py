@@ -326,9 +326,10 @@ BRAND_PATTERNS = [
     ('麦芒', ['麦芒']),
     ('Hi nova', ['hi nova', 'hinova']),
     ('天翼铂顿', ['天翼铂顿']),
-    ('华硕', ['华硕', 'asus', 'rog游戏手机', 'rog game']),
+    ('华硕', ['华硕', 'asus', 'rog', 'rog游戏手机', 'rog game']),
     ('黑鲨', ['黑鲨', 'black shark']),
     ('NZONE', ['nzone']),
+    ('AGM', ['agm']),
     ('LG', ['lg ']),
 ]
 
