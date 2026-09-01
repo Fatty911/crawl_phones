@@ -197,6 +197,11 @@ def guard_publish_rows(rows, source=None, today=None):
         brand_l = brand_raw.lower()
         if any(b.lower() in brand_l for b in SHANZHAI_BRANDS):
             continue
+        # 空壳行门禁：无任何核心规格字段键 → ZOL 只抓到型号名没抓到详情页参数
+        _core_spec_fields = ("处理器", "屏幕", "内存", "电池", "摄像头参数", "屏幕分辨率", "存储")
+        _core_keys = sum(1 for f in _core_spec_fields if f in row)
+        if _core_keys == 0:
+            continue
         clean = dict(row)
         if source == 'CNMO':
             clean['价格'] = normalize_cnmo_price(clean.get('价格'))

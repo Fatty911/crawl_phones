@@ -196,7 +196,8 @@ class ShanzhaiBrandTests(unittest.TestCase):
             {"型号": "乐视S3 Pro", "品牌": "乐视", "上市时间": "2025年", "价格": "999"},
             {"型号": "金立X18promax(4GB/64GB)", "品牌": "金立", "上市时间": "2025年", "价格": "899"},
             {"型号": "Oukitel WP63", "品牌": "传音", "上市时间": "2025年", "价格": "899"},
-            {"型号": "vivo X200", "品牌": "vivo", "上市时间": "2025年", "价格": "3999"},
+            {"型号": "vivo X200", "品牌": "vivo", "上市时间": "2025年", "价格": "3999",
+             "处理器": "骁龙8", "屏幕": "6.7英寸", "内存": "12GB", "电池": "5000mAh", "存储": "256GB"},
         ]
         out = merge_mod.guard_publish_rows(rows)
         self.assertEqual([r["型号"] for r in out], ["vivo X200"])
@@ -1362,9 +1363,9 @@ class MergeCnmoCoverageTests(unittest.TestCase):
     def test_publish_guard_drops_future_rows_and_sanitizes_cnmo_price(self) -> None:
         run_day = self.merge.date(2026, 7, 12)
         rows = [
-            {"型号": "今天", "上市时间": "2026年07月12日", "价格": "￥3999"},
-            {"型号": "未来月", "上市时间": "2026年08月", "价格": "2026年08月"},
-            {"型号": "未知", "上市时间": "待定", "价格": "暂无报价"},
+            {"型号": "今天", "上市时间": "2026年07月12日", "价格": "￥3999", "处理器": "骁龙8", "屏幕": "6.7英寸", "内存": "12GB", "存储": "256GB"},
+            {"型号": "未来月", "上市时间": "2026年08月", "价格": "2026年08月", "处理器": "骁龙8", "屏幕": "6.7英寸", "内存": "12GB", "存储": "256GB"},
+            {"型号": "未知", "上市时间": "待定", "价格": "暂无报价", "处理器": "骁龙8", "屏幕": "6.7英寸", "内存": "12GB", "存储": "256GB"},
         ]
         guarded = self.merge.guard_publish_rows(rows, source="CNMO", today=run_day)
         self.assertEqual(["今天", "未知"], [row["型号"] for row in guarded])
@@ -1682,10 +1683,10 @@ class PublishYearFilterTests(unittest.TestCase):
         now = datetime.date.today().year
         min_year = now - 2
         rows = [
-            {"型号": "老款", "上市时间": f"{min_year - 2}年10月", "品牌": "测试"},
-            {"型号": "临界", "上市时间": f"{min_year - 1}年12月", "品牌": "测试"},
-            {"型号": "新款", "上市时间": f"{min_year}年01月", "品牌": "测试"},
-            {"型号": "最新", "上市时间": f"{now}年08月", "品牌": "测试"},
+            {"型号": "老款", "上市时间": f"{min_year - 2}年10月", "品牌": "测试", "处理器": "骁龙8", "屏幕": "6.7英寸", "内存": "12GB", "存储": "256GB"},
+            {"型号": "临界", "上市时间": f"{min_year - 1}年12月", "品牌": "测试", "处理器": "骁龙8", "屏幕": "6.7英寸", "内存": "12GB", "存储": "256GB"},
+            {"型号": "新款", "上市时间": f"{min_year}年01月", "品牌": "测试", "处理器": "骁龙8", "屏幕": "6.7英寸", "内存": "12GB", "存储": "256GB"},
+            {"型号": "最新", "上市时间": f"{now}年08月", "品牌": "测试", "处理器": "骁龙8", "屏幕": "6.7英寸", "内存": "12GB", "存储": "256GB"},
         ]
         guarded = self.merge.guard_publish_rows(rows)
         self.assertEqual([r["型号"] for r in guarded], ["新款", "最新"])
@@ -1693,8 +1694,8 @@ class PublishYearFilterTests(unittest.TestCase):
     def test_missing_year_is_kept(self) -> None:
         # 无年份信息不因过滤被丢弃（前端同样只过滤可解析年份的行）
         rows = [
-            {"型号": "无年份", "上市时间": "", "品牌": "测试"},
-            {"型号": "无日期字段", "品牌": "测试"},
+            {"型号": "无年份", "上市时间": "", "品牌": "测试", "处理器": "骁龙8", "屏幕": "6.7英寸", "内存": "12GB", "存储": "256GB"},
+            {"型号": "无日期字段", "品牌": "测试", "处理器": "骁龙8", "屏幕": "6.7英寸", "内存": "12GB", "存储": "256GB"},
         ]
         guarded = self.merge.guard_publish_rows(rows)
         self.assertEqual(len(guarded), 2)
