@@ -12,7 +12,11 @@ main:
         - https://cnb.cool/xuerui911-mirror/crawl-secrets/-/blob/main/env.yml
       stages:
         - name: install-deps
-          script: pip install -r requirements.txt 2>/dev/null || true
+          script: |
+            python -m pip install --disable-pip-version-check -r requirements.txt || true
+            # pytest 是 push CI 测试闸的执行器，多数仓 requirements.txt 未声明它；
+            # 缺失时 `python -m pytest` 直接 127，push 流水线从未真正跑过测试。
+            python -m pytest --version >/dev/null 2>&1 || python -m pip install --disable-pip-version-check pytest
         - name: 推送代码到GitLab
           script: |
             if [ -z "$GITLAB_TOKEN" ]; then
@@ -33,8 +37,12 @@ main:
             fi
         - name: pytest
           script: |
-            python -m pytest tests/ -x --tb=short 2>&1 | tee _test_result_.txt
-            rc=${PIPESTATUS[0]}
+            # PIPESTATUS 是 bash 数组，CNB runner 用 sh(dash) 执行 stage 脚本会 Bad substitution(127)。
+            # POSIX 取法：子 shell 内把真实退出码落盘，`| tee` 保持 stdout 实时回显——
+            # 直接重定向会让 stdout 静默，触发 CNB「10 分钟无输出强杀」（vps 仓已实证）。
+            rm -f _pytest_rc_.txt
+            ( python -m pytest tests/ -x --tb=short 2>&1; echo $? > _pytest_rc_.txt ) | tee _test_result_.txt
+            rc=$(cat _pytest_rc_.txt)
             echo "PYTEST_EXIT=$rc" >> _stage_context_.env
             # 此前退出码取 tee 的 0，测试失败从不使流水线变红（结构性假绿），现诚实穿透
             exit "$rc"
@@ -159,12 +167,16 @@ main:
             echo "三源并行结束（$MODE），data 产物："
             ls -la data/raw/*/latest.json 2>/dev/null || find data -name "*.json" 2>/dev/null | head -10 || echo "（无 json 产物）"
         - name: 清理代理环境
-          script: pkill -f mihomo || true
+          script: pkill -x mihomo || true
         - name: 合并-增量保留基线
           script: |
             set -e
-            shopt -s nullglob
-            set -- data/zol_phones_*.json data/pconline_phones_*.json data/cnmo_phones_*.json
+            # POSIX 版：shopt 是 bash 内建，CNB runner 用 sh(dash) 执行会 127 挂掉（实证）
+            # 用循环收集存在的文件模拟 nullglob，零产出时 $# 仍为 0
+            set --
+            for f in data/zol_phones_*.json data/pconline_phones_*.json data/cnmo_phones_*.json; do
+              [ -f "$f" ] && set -- "$@" "$f"
+            done
             [ $# -gt 0 ] || { echo "❌ 三个源均无数据文件，无法合并"; exit 1; }
             python scripts/merge_phones.py
             CANDIDATE_JSON=$(ls -t data/merged_phones_*.json 2>/dev/null | head -1)
@@ -384,7 +396,7 @@ main:
             fi
       failStages:
         - name: 清理代理
-          script: pkill -f mihomo || true
+          script: pkill -x mihomo || true
 
 
         - name: 诊断-收集失败上下文
@@ -407,6 +419,27 @@ main:
               ls -la data/ dist/ site/ 2>/dev/null || echo "(无产物)"
             } > _fail_context_.md
             echo "诊断已写入 _fail_context_.md"
+        - name: 重触发-自动重跑
+          script: |
+            # 自动重触发：调优后重新跑一轮（最多重试 2 次，由 RETRY_COUNT 控制）
+            RETRY_COUNT="${RETRY_COUNT:-0}"
+            if [ "$RETRY_COUNT" -ge 2 ]; then
+              echo "已达最大重试次数 2，停止自动重试"
+              exit 0
+            fi
+            NEXT=$((RETRY_COUNT + 1))
+            echo "自动重触发第 $NEXT 次"
+            if [ -n "$CNB_TOKEN" ]; then
+              curl -sS -X POST \
+                -H "Authorization: Bearer $CNB_TOKEN" \
+                -H "Content-Type: application/json" \
+                "https://api.cnb.cool/xuerui911-mirror/crawl_phones/-/build/start" \
+                -d "{\"branch\":\"$CNB_BRANCH\",\"event\":\"api_trigger\",\"DEBUG_MODE\":\"${DEBUG_MODE:-false}\",\"RETRY_COUNT\":\"$NEXT\"}" \
+                || echo "WARN 重触发失败，请手动触发"
+            else
+              echo "WARN 无 CNB_TOKEN，无法自动重触发"
+            fi
+
         - name: NPC-自动调优
           type: npc:go
           options:
@@ -430,26 +463,6 @@ main:
         - name: 验证-语法校验
           script: |
             python -m py_compile scripts/*.py 2>/dev/null && echo "SYNTAX_OK" >> _tune_report_.md || { echo "SYNTAX_FAIL" >> _tune_report_.md; exit 1; }
-        - name: 重触发-自动重跑
-          script: |
-            # 自动重触发：调优后重新跑一轮（最多重试 2 次，由 RETRY_COUNT 控制）
-            RETRY_COUNT="${RETRY_COUNT:-0}"
-            if [ "$RETRY_COUNT" -ge 2 ]; then
-              echo "已达最大重试次数 2，停止自动重试"
-              exit 0
-            fi
-            NEXT=$((RETRY_COUNT + 1))
-            echo "自动重触发第 $NEXT 次"
-            if [ -n "$CNB_TOKEN" ]; then
-              curl -sS -X POST \
-                -H "Authorization: Bearer $CNB_TOKEN" \
-                -H "Content-Type: application/json" \
-                "https://api.cnb.cool/xuerui911-mirror/crawl_phones/-/build/start" \
-                -d "{\"branch\":\"$CNB_BRANCH\",\"event\":\"api_trigger\",\"DEBUG_MODE\":\"${DEBUG_MODE:-false}\",\"RETRY_COUNT\":\"$NEXT\"}" \
-                || echo "WARN 重触发失败，请手动触发"
-            else
-              echo "WARN 无 CNB_TOKEN，无法自动重触发"
-            fi
         - name: 备份受保护文件
           script: |
             for f in AGENTS.md ai_tools/opencode/opencode.json ai_tools/opencode/oh-my-openagent.json; do
@@ -486,8 +499,9 @@ main:
             find . -name '*.protected_backup' -delete
         - name: 验证-pytest
           script: |
-            python -m pytest tests/ -x --tb=short 2>&1 | tee _test_after_fix_.txt
-            rc=${PIPESTATUS[0]}
+            rm -f _pytest_rc_after_.txt
+            ( python -m pytest tests/ -x --tb=short 2>&1; echo $? > _pytest_rc_after_.txt ) | tee _test_after_fix_.txt
+            rc=$(cat _pytest_rc_after_.txt)
             if [ "$rc" -eq 0 ]; then echo "PYTEST_VALIDATE=PASS" >> _fix_report_.md; else echo "PYTEST_VALIDATE=FAIL" >> _fix_report_.md; fi
             echo "PYTEST_EXIT_AFTER=$rc" >> _stage_context_.env
         - name: 审查-NPC代码审查
@@ -610,12 +624,16 @@ main:
             echo "三源并行结束（$MODE），data 产物："
             ls -la data/raw/*/latest.json 2>/dev/null || find data -name "*.json" 2>/dev/null | head -10 || echo "（无 json 产物）"
         - name: 清理代理环境
-          script: pkill -f mihomo || true
+          script: pkill -x mihomo || true
         - name: 合并-增量保留基线
           script: |
             set -e
-            shopt -s nullglob
-            set -- data/zol_phones_*.json data/pconline_phones_*.json data/cnmo_phones_*.json
+            # POSIX 版：shopt 是 bash 内建，CNB runner 用 sh(dash) 执行会 127 挂掉（实证）
+            # 用循环收集存在的文件模拟 nullglob，零产出时 $# 仍为 0
+            set --
+            for f in data/zol_phones_*.json data/pconline_phones_*.json data/cnmo_phones_*.json; do
+              [ -f "$f" ] && set -- "$@" "$f"
+            done
             [ $# -gt 0 ] || { echo "❌ 三个源均无数据文件，无法合并"; exit 1; }
             python scripts/merge_phones.py
             CANDIDATE_JSON=$(ls -t data/merged_phones_*.json 2>/dev/null | head -1)
@@ -762,7 +780,7 @@ main:
             fi
       failStages:
         - name: 清理代理
-          script: pkill -f mihomo || true
+          script: pkill -x mihomo || true
   pull_request:
     - stages:
         - name: NPC-PR审查
