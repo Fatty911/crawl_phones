@@ -64,5 +64,36 @@ def test_cnb_schedule_and_manual_use_same_verification():
         assert indexes == sorted(indexes)
 
 
+def test_cnb_rechecks_same_site_before_proxy_cleanup_and_state_push():
+    expected = json.loads((ROOT / "tests/fixtures/cnb_baseline.json").read_bytes())["verifyUrl"]
+    config = yaml.safe_load((ROOT / ".cnb.yml").read_text(encoding="utf-8"))["main"]
+    for name, jobs in config.items():
+        if name != "api_trigger" and not name.startswith("crontab:"):
+            continue
+        stages = jobs[0]["stages"]
+        names = [stage["name"] for stage in stages]
+        assert names.index("线上验收") < names.index("清理代理环境") < names.index("回推增量状态")
+        script = stages[names.index("线上验收")]["script"]
+        check = "scripts/prepare_cnb_pages.py --site site --verify-url " + expected
+        assert script.count(check) == 2
+        for direct, enabled, fallback, passed, calls in [
+            (0, "false", 1, True, 1), (1, "true", 0, True, 2),
+            (1, "false", 0, False, 1), (1, "true", 1, False, 2),
+        ]:
+            mock_script = script.replace(". /tmp/proxy.sh", f"PROXY_ENABLED={enabled}; HTTPS_PROXY=http://127.0.0.1:7890")
+            mocks = f"""
+            attempt=0
+            python() {{
+                echo "checking $*"
+                attempt=$((attempt + 1))
+                if [ "$attempt" = 1 ]; then return {direct}; fi
+                return {fallback}
+            }}
+            """
+            run = subprocess.run(["sh", "-c", mocks + mock_script], capture_output=True, timeout=10)
+            assert (run.returncode == 0) == passed
+            assert run.stdout.count(("checking " + check).encode()) == calls
+
+
 def test_catalogue_lock_and_filter_cases():
     subprocess.run(["node", "tests/phone_core.test.js"], cwd=ROOT, check=True, timeout=30)

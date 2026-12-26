@@ -1,6 +1,7 @@
 {
   "repository": "crawl_phones",
   "entrypoints": 2,
+  "verifyUrl": "https://phones2.jiucai.eu.org/",
   "sourceKey": "latestJson",
   "minimumRows": 1,
   "shape": "array",
