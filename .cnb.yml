@@ -142,19 +142,16 @@ main:
         - name: 爬取-三源并行
           script: |
             . /tmp/proxy.sh
+            export PHONE_PRIORITY_BASELINE=/tmp/cnb-verified-baseline-site/data/latest.json
             # 时段分档（用户裁定 2026-10-01）：夜间（23:00-08:00，容器时区 Asia/Shanghai）
             # debug_mode（对齐 GitHub workflow_dispatch inputs.debug_mode）：
             # DEBUG_MODE=true 强制小批量，过作息窗口也能跑通全链并刷新 Pages 日期
-            if [ "${DEBUG_MODE:-false}" = "true" ]; then
-              MODE="debug小批量"
-              MR=20; BN_MR=20; MO_MR=20; TE_MR=20; UN_MR=20; UN_SL=240
-              TB=300; TB_B=300; TB_Z=300
-              echo "DEBUG_MODE=true: 强制小批量（每源约 20 条）"
-            fi
             # 自动小批量——step1 时长 2700s→600s、max-phones 0（不限）→30，让全链夜里也能
             # 完整推进；日间恢复全量。增量合并下两种量级的数据都入库。
             HOUR=$(date +%H)
-            if [ "$HOUR" -ge 23 ] || [ "$HOUR" -lt 8 ]; then
+            if [ "${DEBUG_MODE:-false}" = "true" ]; then
+              MODE="debug小批量"; TL=300; MP=20
+            elif [ "$HOUR" -ge 23 ] || [ "$HOUR" -lt 8 ]; then
               MODE="夜间小批量"; TL=600; MP=30
             else
               MODE="日间全量";   TL=2700; MP=0
@@ -235,43 +232,18 @@ main:
               cp "data/merge_evidence_report_${DATE}.json" site/data/merge_evidence_report.json
             fi
             touch site/.nojekyll
-            # 对齐 GitHub merge-and-deploy.yml:726-758：前端按 data/manifest.json 取数，缺失即白屏或读旧文件
-            python - "$DATE" <<'PY'
-            import json
-            import os
-            import sys
-            from datetime import datetime, timezone
-
-            date = sys.argv[1]
-            with open("site/data/latest.json", "r", encoding="utf-8") as f:
-                latest = json.load(f)
-
-            # 计算各数据源数量
-            source_counts = {"中关村在线": 0, "太平洋电脑网": 0, "CNMO": 0, "双源一致": 0}
-            for row in latest:
-                src = row.get("数据来源", "")
-                for key in ["中关村在线", "太平洋电脑网", "CNMO"]:
-                    if key in src:
-                        source_counts[key] += 1
-                if row.get("验证状态", "") == "双源一致":
-                    source_counts["双源一致"] += 1
-
-            manifest = {
-                "date": date,
-                "updatedAt": datetime.now(timezone.utc).isoformat(),
-                "rowCount": len(latest),
-                "sourceCounts": source_counts,
-                "files": {
-                    "latestJson": "data/latest.json",
-                    "latestCsv": f"data/merged_phones_{date}.csv",
-                },
-            }
-            if os.path.exists("site/data/merge_evidence_report.json"):
-                manifest["files"]["mergeEvidenceReport"] = "data/merge_evidence_report.json"
-            with open("site/data/manifest.json", "w", encoding="utf-8") as f:
-                json.dump(manifest, f, ensure_ascii=False, indent=2)
-            print(manifest)
-            PY
+            python scripts/phone_observations.py --input site/data/latest.json --output site/data/phone_observations.json \
+              --previous /tmp/cnb-verified-baseline-site/data/phone_observations.json
+            python scripts/phone_manifest.py site "$DATE"
+            if [ -f /tmp/cnb-verified-baseline-site/data/phone-gaps.json ]; then
+              cp /tmp/cnb-verified-baseline-site/data/phone-gaps.json data/previous-phone-gaps.json
+            fi
+        - name: 验证筛选和版本链接
+          image: node:22
+          script: |
+            set -e
+            node tests/phone_core.test.js
+            node scripts/check_phone_pages.js site --report data/previous-phone-gaps.json
         - name: 推送数据到GitHub Release
           timeout: 25m
           script: |
@@ -285,6 +257,25 @@ main:
               exit 1
             fi
             npx -y wrangler@latest pages deploy site --project-name crawl-phones --commit-dirty=true
+        - name: 线上验收
+          script: |
+            set -e
+            python scripts/prepare_cnb_pages.py --site site --verify-url https://phones2.jiucai.eu.org/
+        - name: 回推增量状态
+          script: |
+            set -e
+            git config user.email "xuerui911@gmail.com"
+            git config user.name "Fatty911"
+            # 只回断点与前端基线数据（对齐 merge-and-deploy.yml:527）；data/ 下 100MB 级合并产物
+            # 是 gitignore 的运行期工作目录（.gitignore:43 /data/*），禁止再入仓
+            for d in crawl_state; do [ -d "$d" ] && git add "$d" || true; done
+            git add docs/phones/data/latest.json
+            if git diff --cached --quiet; then
+              echo "无增量变更"
+            else
+              git commit -m "chore: 半月增量爬取+合并 [skip ci]"
+              git push "https://${CNB_TOKEN_USER_NAME:-cnb}:${CNB_TOKEN}@cnb.cool/xuerui911-mirror/crawl_phones.git" HEAD:main
+            fi
         - name: 发布到Codeberg Pages
           script: |
             if [ -z "$CODEBERG_TOKEN" ]; then
@@ -315,52 +306,30 @@ main:
             git commit -qm "pages: crawl publish $(date +%Y%m%d%H%M%S)"
             printf '#!/bin/sh\ncase "$1" in *sername*) echo xuerui911;; *) printf "%%s" "$CODEBERG_TOKEN";; esac\n' > /tmp/cb-askpass.sh
             chmod +x /tmp/cb-askpass.sh
-            GIT_ASKPASS=/tmp/cb-askpass.sh git push -q --force "https://codeberg.org/xuerui911/crawl-phones.git" pages:pages
-            rm -f /tmp/cb-askpass.sh
-
-
-        - name: 线上验收
-          script: |
-            set -e
-            python - <<'PY'
-            import json, time, urllib.request
-            UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0 Safari/537.36'
-            def poll(url, attempts, hard):
-                err = 'not attempted'
-                for i in range(attempts):
-                    try:
-                        req = urllib.request.Request(url, headers={'Cache-Control': 'no-cache', 'User-Agent': UA})
-                        with urllib.request.urlopen(req, timeout=20) as r:
-                            m = json.load(r)
-                        print('线上验收通过: %s date=%s rowCount=%s' % (url, m.get('date'), m.get('rowCount')))
-                        return True
-                    except Exception as e:
-                        err = repr(e)
-                    time.sleep(10)
-                print(('❌ ' if hard else '⚠️ ') + '线上验收未通过: ' + url + ' ' + err)
-                return False
-            # 权威入口＝CF Pages 自定义域（国内直连可达）；pages.dev 境内被墙且对非浏览器 UA 返回 403，只作信息位
-            ok = poll('https://phones2.jiucai.eu.org/data/manifest.json', 12, True)
-            poll('https://crawl-phones.pages.dev/data/manifest.json', 3, False)
-            poll('https://phones3.jiucai.eu.org/data/manifest.json', 2, False)
-            if not ok:
-                raise SystemExit(1)
-            PY
-        - name: 回推增量状态
-          script: |
-            set -e
-            git config user.email "xuerui911@gmail.com"
-            git config user.name "Fatty911"
-            # 只回断点与前端基线数据（对齐 merge-and-deploy.yml:527）；data/ 下 100MB 级合并产物
-            # 是 gitignore 的运行期工作目录（.gitignore:43 /data/*），禁止再入仓
-            for d in crawl_state; do [ -d "$d" ] && git add "$d" || true; done
-            git add docs/phones/data/latest.json
-            if git diff --cached --quiet; then
-              echo "无增量变更"
+            export GIT_ASKPASS=/tmp/cb-askpass.sh
+            trap 'rm -f /tmp/cb-askpass.sh' EXIT
+            remote=https://codeberg.org/xuerui911/crawl-phones.git
+            old=$(git ls-remote "$remote" refs/heads/pages)
+            expected=$(printf '%s' "$old" | cut -f1)
+            if git push -q --force-with-lease="refs/heads/pages:$expected" "$remote" pages:pages 2>push.log; then
+              echo "Codeberg 已推送"
             else
-              git commit -m "chore: 半月增量爬取+合并 [skip ci]"
-              git push "https://${CNB_TOKEN_USER_NAME:-cnb}:${CNB_TOKEN}@cnb.cool/xuerui911-mirror/crawl_phones.git" HEAD:main
+              rc=$?
+              if [ "$rc" = 1 ] && [ -n "$expected" ] && awk '
+                { sub(/[[:space:]]+$/, "") }
+                /^remote: Forgejo: Quota exceeded$/ { quota++; next }
+                /^ ! \[remote rejected\] pages -> pages \(pre-receive hook declined\)$/ { rejected++; next }
+                /^remote:$/ || /^$/ || /^To https:\/\/codeberg\.org\/xuerui911\/crawl-phones\.git$/ || /^error: failed to push some refs to / { next }
+                { other=1 }
+                END { exit !(quota == 1 && rejected == 1 && !other) }
+              ' push.log && [ "$(git ls-remote "$remote" refs/heads/pages)" = "$old" ]; then
+                echo "Codeberg 配额耗尽，镜像未更新，保留 $expected"
+                exit 0
+              fi
+              cat push.log >&2
+              exit "$rc"
             fi
+            rm -f /tmp/cb-askpass.sh
       failStages:
         - name: 清理代理
           script: pkill -x mihomo || true
@@ -569,6 +538,7 @@ main:
         - name: 爬取-三源并行
           script: |
             . /tmp/proxy.sh
+            export PHONE_PRIORITY_BASELINE=/tmp/cnb-verified-baseline-site/data/latest.json
             # 时段分档（用户裁定 2026-10-01）：夜间（23:00-08:00，容器时区 Asia/Shanghai）
             # 自动小批量——step1 时长 2700s→600s、max-phones 0（不限）→30，让全链夜里也能
             # 完整推进；日间恢复全量。增量合并下两种量级的数据都入库。
@@ -654,43 +624,18 @@ main:
               cp "data/merge_evidence_report_${DATE}.json" site/data/merge_evidence_report.json
             fi
             touch site/.nojekyll
-            # 对齐 GitHub merge-and-deploy.yml:726-758：前端按 data/manifest.json 取数，缺失即白屏或读旧文件
-            python - "$DATE" <<'PY'
-            import json
-            import os
-            import sys
-            from datetime import datetime, timezone
-
-            date = sys.argv[1]
-            with open("site/data/latest.json", "r", encoding="utf-8") as f:
-                latest = json.load(f)
-
-            # 计算各数据源数量
-            source_counts = {"中关村在线": 0, "太平洋电脑网": 0, "CNMO": 0, "双源一致": 0}
-            for row in latest:
-                src = row.get("数据来源", "")
-                for key in ["中关村在线", "太平洋电脑网", "CNMO"]:
-                    if key in src:
-                        source_counts[key] += 1
-                if row.get("验证状态", "") == "双源一致":
-                    source_counts["双源一致"] += 1
-
-            manifest = {
-                "date": date,
-                "updatedAt": datetime.now(timezone.utc).isoformat(),
-                "rowCount": len(latest),
-                "sourceCounts": source_counts,
-                "files": {
-                    "latestJson": "data/latest.json",
-                    "latestCsv": f"data/merged_phones_{date}.csv",
-                },
-            }
-            if os.path.exists("site/data/merge_evidence_report.json"):
-                manifest["files"]["mergeEvidenceReport"] = "data/merge_evidence_report.json"
-            with open("site/data/manifest.json", "w", encoding="utf-8") as f:
-                json.dump(manifest, f, ensure_ascii=False, indent=2)
-            print(manifest)
-            PY
+            python scripts/phone_observations.py --input site/data/latest.json --output site/data/phone_observations.json \
+              --previous /tmp/cnb-verified-baseline-site/data/phone_observations.json
+            python scripts/phone_manifest.py site "$DATE"
+            if [ -f /tmp/cnb-verified-baseline-site/data/phone-gaps.json ]; then
+              cp /tmp/cnb-verified-baseline-site/data/phone-gaps.json data/previous-phone-gaps.json
+            fi
+        - name: 验证筛选和版本链接
+          image: node:22
+          script: |
+            set -e
+            node tests/phone_core.test.js
+            node scripts/check_phone_pages.js site --report data/previous-phone-gaps.json
         - name: 推送数据到GitHub Release
           timeout: 25m
           script: |
@@ -704,6 +649,25 @@ main:
               exit 1
             fi
             npx -y wrangler@latest pages deploy site --project-name crawl-phones --commit-dirty=true
+        - name: 线上验收
+          script: |
+            set -e
+            python scripts/prepare_cnb_pages.py --site site --verify-url https://phones2.jiucai.eu.org/
+        - name: 回推增量状态
+          script: |
+            set -e
+            git config user.email "xuerui911@gmail.com"
+            git config user.name "Fatty911"
+            # 只回断点与前端基线数据（对齐 merge-and-deploy.yml:527）；data/ 下 100MB 级合并产物
+            # 是 gitignore 的运行期工作目录（.gitignore:43 /data/*），禁止再入仓
+            for d in crawl_state; do [ -d "$d" ] && git add "$d" || true; done
+            git add docs/phones/data/latest.json
+            if git diff --cached --quiet; then
+              echo "无增量变更"
+            else
+              git commit -m "chore: 半月增量爬取+合并 [skip ci]"
+              git push "https://${CNB_TOKEN_USER_NAME:-cnb}:${CNB_TOKEN}@cnb.cool/xuerui911-mirror/crawl_phones.git" HEAD:main
+            fi
         - name: 发布到Codeberg Pages
           script: |
             if [ -z "$CODEBERG_TOKEN" ]; then
@@ -734,51 +698,30 @@ main:
             git commit -qm "pages: crawl publish $(date +%Y%m%d%H%M%S)"
             printf '#!/bin/sh\ncase "$1" in *sername*) echo xuerui911;; *) printf "%%s" "$CODEBERG_TOKEN";; esac\n' > /tmp/cb-askpass.sh
             chmod +x /tmp/cb-askpass.sh
-            GIT_ASKPASS=/tmp/cb-askpass.sh git push -q --force "https://codeberg.org/xuerui911/crawl-phones.git" pages:pages
-            rm -f /tmp/cb-askpass.sh
-
-        - name: 线上验收
-          script: |
-            set -e
-            python - <<'PY'
-            import json, time, urllib.request
-            UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0 Safari/537.36'
-            def poll(url, attempts, hard):
-                err = 'not attempted'
-                for i in range(attempts):
-                    try:
-                        req = urllib.request.Request(url, headers={'Cache-Control': 'no-cache', 'User-Agent': UA})
-                        with urllib.request.urlopen(req, timeout=20) as r:
-                            m = json.load(r)
-                        print('线上验收通过: %s date=%s rowCount=%s' % (url, m.get('date'), m.get('rowCount')))
-                        return True
-                    except Exception as e:
-                        err = repr(e)
-                    time.sleep(10)
-                print(('❌ ' if hard else '⚠️ ') + '线上验收未通过: ' + url + ' ' + err)
-                return False
-            # 权威入口＝CF Pages 自定义域（国内直连可达）；pages.dev 境内被墙且对非浏览器 UA 返回 403，只作信息位
-            ok = poll('https://phones2.jiucai.eu.org/data/manifest.json', 12, True)
-            poll('https://crawl-phones.pages.dev/data/manifest.json', 3, False)
-            poll('https://phones3.jiucai.eu.org/data/manifest.json', 2, False)
-            if not ok:
-                raise SystemExit(1)
-            PY
-        - name: 回推增量状态
-          script: |
-            set -e
-            git config user.email "xuerui911@gmail.com"
-            git config user.name "Fatty911"
-            # 只回断点与前端基线数据（对齐 merge-and-deploy.yml:527）；data/ 下 100MB 级合并产物
-            # 是 gitignore 的运行期工作目录（.gitignore:43 /data/*），禁止再入仓
-            for d in crawl_state; do [ -d "$d" ] && git add "$d" || true; done
-            git add docs/phones/data/latest.json
-            if git diff --cached --quiet; then
-              echo "无增量变更"
+            export GIT_ASKPASS=/tmp/cb-askpass.sh
+            trap 'rm -f /tmp/cb-askpass.sh' EXIT
+            remote=https://codeberg.org/xuerui911/crawl-phones.git
+            old=$(git ls-remote "$remote" refs/heads/pages)
+            expected=$(printf '%s' "$old" | cut -f1)
+            if git push -q --force-with-lease="refs/heads/pages:$expected" "$remote" pages:pages 2>push.log; then
+              echo "Codeberg 已推送"
             else
-              git commit -m "chore: 半月增量爬取+合并 [skip ci]"
-              git push "https://${CNB_TOKEN_USER_NAME:-cnb}:${CNB_TOKEN}@cnb.cool/xuerui911-mirror/crawl_phones.git" HEAD:main
+              rc=$?
+              if [ "$rc" = 1 ] && [ -n "$expected" ] && awk '
+                { sub(/[[:space:]]+$/, "") }
+                /^remote: Forgejo: Quota exceeded$/ { quota++; next }
+                /^ ! \[remote rejected\] pages -> pages \(pre-receive hook declined\)$/ { rejected++; next }
+                /^remote:$/ || /^$/ || /^To https:\/\/codeberg\.org\/xuerui911\/crawl-phones\.git$/ || /^error: failed to push some refs to / { next }
+                { other=1 }
+                END { exit !(quota == 1 && rejected == 1 && !other) }
+              ' push.log && [ "$(git ls-remote "$remote" refs/heads/pages)" = "$old" ]; then
+                echo "Codeberg 配额耗尽，镜像未更新，保留 $expected"
+                exit 0
+              fi
+              cat push.log >&2
+              exit "$rc"
             fi
+            rm -f /tmp/cb-askpass.sh
       failStages:
         - name: 清理代理
           script: pkill -x mihomo || true

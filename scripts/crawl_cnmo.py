@@ -26,6 +26,8 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup
+from phone_priority import candidates
+from phone_market import PRICE_LABELS, market_fields
 
 # 字段标准化映射（与 merge_phones.py 保持一致）
 HEADER_MAP = {
@@ -36,8 +38,7 @@ HEADER_MAP = {
     '上市日期': '上市时间',
     '上市时间': '上市时间',
     'price': '价格',
-    '电商报价': '价格',
-    '参考报价': '价格',
+    **PRICE_LABELS,
     '售价': '价格',
     '报价': '价格',
     '手机名称': '型号',
@@ -145,8 +146,8 @@ def normalize_phone_fields(phone: Dict) -> Dict:
         elif value and normalized[new_key]:
             if len(str(value)) > len(str(normalized[new_key])):
                 normalized[new_key] = value
-    if '价格' in normalized:
-        normalized['价格'] = normalize_cnmo_price(normalized['价格'])
+    if '价格' in normalized or '参考报价' in normalized:
+        normalized['价格'] = normalize_cnmo_price(normalized.get('参考报价')) or normalize_cnmo_price(normalized.get('价格'))
     return normalized
 
 
@@ -410,6 +411,8 @@ def crawl_detail_page(session: requests.Session, phone_id: str) -> Optional[Dict
 
     # 提取价格
     for tag in soup.select(".price, .pro-price, .red.f20"):
+        if tag.find_parent(class_="cell-price") or "电商" in tag.get_text(strip=True):
+            continue
         text = tag.text.strip()
         if "¥" in text or "￥" in text:
             params["价格"] = text
@@ -441,6 +444,7 @@ def crawl_detail_page(session: requests.Session, phone_id: str) -> Optional[Dict
             param_resp.raise_for_status()
             param_resp.encoding = 'gbk'
             param_soup = BeautifulSoup(param_resp.text, 'html.parser')
+            params.update(market_fields(param_soup, "CNMO"))
 
             for p_tag in param_soup.find_all("p", paramname=True, paramvalue=True):
                 name = p_tag.get("paramname", "").strip()
@@ -462,7 +466,11 @@ def crawl_detail_page(session: requests.Session, phone_id: str) -> Optional[Dict
             logger.warning(f"参数页爬取失败 {phone_id}: {e}")
             return None
 
-    return params if params else None
+    params.update(market_fields(soup, "CNMO"))
+    if not params:
+        return None
+    params.update(url=url, crawl_time=datetime.now().astimezone().isoformat())
+    return params
 
 
 def step1_crawl_list_and_detail():
@@ -518,7 +526,7 @@ def step1_crawl_list_and_detail():
             if MAX_TIME_PER_STEP > 0 and (time.time() - start_time) >= MAX_TIME_PER_STEP * 0.3:
                 break
 
-        unseen_phones = [p for p in all_phones if p['id'] not in existing_ids]
+        unseen_phones = candidates(all_phones, existing_ids, 'CNMO', MAX_PHONES_PER_RUN)
         new_phones = [p for p in unseen_phones if not is_future_release(p)]
         future_count = len(unseen_phones) - len(new_phones)
         logger.info(

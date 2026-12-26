@@ -7,7 +7,9 @@ import json
 import os
 import re
 import unicodedata
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
+from itertools import combinations
+from urllib.parse import urlsplit
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(DIR)
@@ -44,7 +46,10 @@ HEADER_MAP = {
     '发布时间': '上市时间',
     '发布日期': '上市时间',
     '上市日期': '上市时间',
-    '电商报价': '价格',
+    '电商报价': '电商最低报价',
+    '参考价格': '参考报价',
+    '首发价格': '首发价',
+    '上市价': '首发价',
     '售价': '价格',
     '报价': '价格',
     '手机名称': '型号',
@@ -93,9 +98,8 @@ HEADER_MAP = {
     '存储': '存储',
     'ROM存储类型': '存储',
     '存储类型': '存储',
-    '存储卡': '存储',
-    '扩展卡': '存储',
-    '扩展容量': '存储',
+    '存储卡': '容量扩展',
+    '扩展卡': '容量扩展',
     '机身尺寸': '机身尺寸',
     '尺寸': '机身尺寸',
     '长度': '机身长度',
@@ -107,17 +111,19 @@ HEADER_MAP = {
 }
 
 
-_PRICE_PATTERN = re.compile(r"\d+(?:\.\d+)?")
+_PRICE_PATTERN = re.compile(r"¥?(\d{1,6}|\d{1,3},\d{3})(\.\d{1,2})?元?")
 _RELEASE_DATE_PATTERN = re.compile(
-    r"(?<!\d)((?:19|20)\d{2})(?:\s*[年\-/.]\s*(\d{1,2}))?(?:\s*[月\-/.]\s*(\d{1,2}))?"
+    r"(?<!\d)((?:19|20)\d{2})(?:\s*[年\-/.][,，]?\s*(\d{1,2}))?(?:\s*[月\-/.][,，]?\s*(\d{1,2}))?"
 )
 
 
 def normalize_cnmo_price(value):
     if value is None:
         return ''
-    text = str(value).strip().replace('￥', '').replace('¥', '').replace(',', '')
-    return text if _PRICE_PATTERN.fullmatch(text) else ''
+    text = unicodedata.normalize('NFKC', str(value)).strip()
+    duplicate = re.fullmatch(r'(¥\d{1,6}(?:\.\d{1,2})?)\1', text)
+    match = _PRICE_PATTERN.fullmatch(duplicate[1] if duplicate else text)
+    return match[1].replace(',', '') + (match[2] or '') if match else ''
 
 
 _SKIP_PHONE_IDS_CACHE = None
@@ -140,8 +146,27 @@ def load_skip_phone_ids():
         _SKIP_PHONE_IDS_CACHE = set()
     return _SKIP_PHONE_IDS_CACHE
 
+def beijing_today():
+    return datetime.now(timezone(timedelta(hours=8))).date()
+
+
+def first_publish_month(today=None):
+    now = today or beijing_today()
+    year, month = divmod(now.year * 12 + now.month - 1 - 35, 12)
+    return date(year, month + 1, 1)
+
+
+def before_publish_window(row, today=None):
+    start = first_publish_month(today)
+    for key in ('上市时间', '国内发布时间', '发布时间', '发布日期', '上市日期'):
+        match = _RELEASE_DATE_PATTERN.search(str(row.get(key) or ''))
+        if match:
+            return (int(match[1]), int(match[2] or 12)) < (start.year, start.month)
+    return False
+
+
 def is_future_release(row, today=None):
-    today = today or date.today()
+    today = today or beijing_today()
     for key in ['上市时间', '国内发布时间', '发布时间', '发布日期', '上市日期']:
         match = _RELEASE_DATE_PATTERN.search(str(row.get(key, '') or ''))
         if not match:
@@ -160,11 +185,7 @@ def is_future_release(row, today=None):
     return False
 
 
-# 发布准入最小年份：动态三年窗口 = 当前年份往前数 3 个年份（含当前年），
-# 与 Pages 前端 rowMatchesDefaultRowType 的 year >= (getFullYear()-2) 对齐。
-# 例：2026 年 -> 收录 2024-2026；2027 年 -> 收录 2025-2027。
-# 数据/CSV/下载层同样只发布三年内型号，避免旧型号进入发布数据。
-MIN_PUBLISH_YEAR = date.today().year - 2  # 三年内发布准入（用户要求 2024+；老机型仅 CNMO 单源多源率低）
+MIN_PUBLISH_YEAR = first_publish_month().year
 
 # 极冷门/山寨品牌：不在 Pages 保留（任何来源）
 SHANZHAI_BRANDS = {
@@ -187,10 +208,7 @@ def guard_publish_rows(rows, source=None, today=None):
         phone_id = str(row.get('手机ID') or row.get('id') or '').strip()
         if phone_id and phone_id in skip_ids:
             continue
-        if is_future_release(row, today):
-            continue
-        year = _release_year(row)
-        if year is not None and year < MIN_PUBLISH_YEAR:
+        if is_future_release(row, today) or before_publish_window(row, today):
             continue
         brand_raw = ' '.join(str(x) for x in (
             row.get('品牌'), row.get('型号'), row.get('name')) if x).strip()
@@ -347,7 +365,7 @@ def normalize_brand(brand: str) -> str:
     if not brand:
         return ''
     # 先尝试直接映射
-    brand_stripped = brand.strip()
+    brand_stripped = unicodedata.normalize('NFKC', str(brand)).strip()
     if brand_stripped in BRAND_ALIASES:
         return BRAND_ALIASES[brand_stripped]
     # 再尝试小写匹配
@@ -361,7 +379,11 @@ def derive_brand_from_name(name):
     """从手机型号名称推导品牌"""
     if not name:
         return ''
-    name_lower = name.lower()
+    name_lower = unicodedata.normalize('NFKC', str(name)).casefold()
+    if 'iqoo' in name_lower:
+        return 'iQOO'
+    if 'redmi' in name_lower or '红米' in name_lower:
+        return '红米'
     for brand_name, patterns in BRAND_PATTERNS:
         for pat in patterns:
             if pat in name_lower:
@@ -749,6 +771,17 @@ def normalize_validation_value(field, value):
 def validation_value_equal(field, left, right):
     if normalize_validation_value(field, left) == normalize_validation_value(field, right):
         return True
+    if field.endswith('充电') or field in ('NFC', '内存类型', '存储类型', '电池额定容量', '电池典型容量'):
+        if field.endswith('充电'):
+            if any(re.search(r'不支持|没有|未配备', str(v)) for v in (left, right)):
+                return False
+            power = [set(re.findall(r'(\d+(?:\.\d+)?)\s*[Ww瓦]', str(v))) for v in (left, right)]
+            return bool(power[0] and power[0] == power[1])
+        return False
+    if field == '屏幕':
+        hz = [set(re.findall(r'(\d+)\s*hz', str(v), re.I)) for v in (left, right)]
+        if hz[0] and hz[1] and hz[0].isdisjoint(hz[1]):
+            return False
     if field == '上市时间':
         a = normalize_validation_value(field, left)
         b = normalize_validation_value(field, right)
@@ -1076,83 +1109,106 @@ def _semantic_fallback_equal(field, left, right):
     return False
 
 
-def classify_source_agreement(source_rows):
-    """按七个关键字段保守判定一至三源的一致性。"""
-    names = list(source_rows)
-    if len(names) < 2:
-        return '单源', '-'
-    if len(names) > 3:
-        return '多源未校验', '来源数量超过三源判定范围'
+def scoped_values(row):
+    fields = {key: row[key] for key in VALIDATION_FIELDS if not is_validation_missing(row.get(key))}
+    for field, kind, pattern in (('内存', '内存类型', r'LPDDR\s*\d+[A-Z]*'),
+                                 ('存储', '存储类型', r'UFS\s*\d+(?:\.\d+)?|eMMC\s*[\d.]*')):
+        value = str(fields.get(field, ''))
+        types = re.findall(pattern, value, re.I)
+        if types:
+            fields[kind] = '|'.join(sorted({v.upper().replace(' ', '') for v in types}))
+        amounts = capacity_values(value)
+        if amounts:
+            fields[field] = '|'.join(f'{n}GB' for n in sorted(amounts))
+        elif types or re.search(r'扩展|存储卡|micro.?sd', value, re.I):
+            fields.pop(field, None)
+    battery = str(fields.get('电池', ''))
+    readings = re.findall(r'(?:(典型|额定|最小)(?:值|容量)?[：:\s]*)?(\d+)\s*mAh(?:[（(](典型|额定|最小)值?[)）])?', battery, re.I)
+    if readings:
+        fields.pop('电池')
+        for before, value, after in readings:
+            kind = before or after
+            label = '电池额定容量' if kind == '额定' else '电池典型容量' if kind == '典型' else '电池最小容量' if kind else '电池'
+            fields[label] = merge_distinct_header_values(fields.get(label), value + 'mAh')
+    for field in ('电池典型容量', '电池额定容量', '电池最小容量', '内存类型', '存储类型',
+                  'NFC', '机身重量', '机身厚度', '屏幕刷新率'):
+        if not is_validation_missing(row.get(field)):
+            fields[field] = str(row[field])
+    for field in ('有线充电', '无线充电', '无线反向充电', '有线反向充电', '反向充电'):
+        if is_validation_missing(row.get(field)):
+            continue
+        for part in re.split(r'[,，;；|/、]', str(row[field])):
+            if not part.strip():
+                continue
+            label = field
+            if re.search(r'反向|反充|OTG', part, re.I):
+                label = '无线反向充电' if '无线' in part else '有线反向充电' if '有线' in part else '反向充电'
+            elif '无线' in part:
+                label = '无线充电'
+            fields[label] = merge_distinct_header_values(fields.get(label), part)
+    return fields
 
-    # 字段级缺失处理（朝"多源一致"努力）：
-    # 任一源缺失的验证字段不参与一致性比对（该源无信息可比对），但不再整体阻断——
-    # 只要存在至少一个"所有源都有值"的字段就继续判定一致/差异；
-    # 只有全部验证字段都缺失时才判多源未校验。
-    missing = []
-    comparable_fields = []
-    for field in VALIDATION_FIELDS:
-        present_names = [
-            name for name, row in source_rows.items()
-            if not is_validation_missing(row.get(field))
-        ]
-        if len(present_names) == len(names):
-            comparable_fields.append(field)
+
+def field_evidence(source_rows):
+    scopes = {source: scoped_values(row) for source, row in source_rows.items()}
+    evidence = {}
+    for field in dict.fromkeys([*VALIDATION_FIELDS, *(key for scope in scopes.values() for key in scope)]):
+        values = {source: _strip_residue(str(scope[field])) for source, scope in scopes.items() if field in scope}
+        if len(values) < 2:
+            state = '单源' if values else '缺失'
+        elif field in ('内存', '存储') and len(set(values.values())) > 1 and any('|' in v for v in values.values()):
+            state = '待核' if set.intersection(*(capacity_values(v) for v in values.values())) else '冲突'
+        elif all(validation_value_equal(field, a, b) for a, b in combinations(values.values(), 2)):
+            state = '一致'
         else:
-            for name in names:
-                if is_validation_missing(source_rows[name].get(field)):
-                    missing.append(f'{name}缺失{field}')
-    if not comparable_fields:
-        detail = '；'.join(missing) if missing else '所有验证字段均缺失'
-        return '多源未校验', detail
+            state = '冲突'
+        evidence[field] = {'状态': state, '值': values}
+        raw = {source: _strip_residue(str(source_rows[source][field])) for source in values
+               if field in source_rows[source] and str(source_rows[source][field]) != values[source]}
+        if raw:
+            evidence[field]['原值'] = raw
+    return evidence
 
-    def rows_equal(left, right):
-        return all(
-            validation_value_equal(field, left.get(field), right.get(field))
-            for field in comparable_fields
-        )
 
-    equal_pairs = []
-    for left_index, left_name in enumerate(names):
-        for right_name in names[left_index + 1:]:
-            if rows_equal(source_rows[left_name], source_rows[right_name]):
-                equal_pairs.append((left_name, right_name))
-
+def classify_source_agreement(source_rows, evidence=None):
+    if len(source_rows) < 2:
+        return '单源', '-'
+    if len(source_rows) > 3:
+        return '多源未校验', '来源数量超过三源判定范围'
+    evidence = evidence or field_evidence(source_rows)
+    compared = set()
     differences = []
-    for field in comparable_fields:
-        values = [source_rows[name].get(field) for name in names]
-        if not all(validation_value_equal(field, values[0], value) for value in values[1:]):
-            detail = '; '.join(
-                f'{name}={_strip_residue(str(source_rows[name].get(field) or ""))}'
-                for name in names
-            )
+    missing = []
+    for field, item in evidence.items():
+        values = item['值']
+        if field in VALIDATION_FIELDS:
+            missing.extend(f'{source}缺失{field}' for source in source_rows if source not in values)
+        if item['状态'] in ('冲突', '待核'):
+            detail = '; '.join(f'{name}={value}' for name, value in values.items())
             differences.append(f'{field}: {detail}')
-    difference_text = '；'.join(differences) if differences else '-'
-    # 缺失字段作为提示附加（不阻断判定）
-    if missing:
-        missing_text = '；'.join(missing)
-        difference_text = missing_text if difference_text == '-' else missing_text + '；' + difference_text
-
-    if len(names) == 2:
-        return ('双源一致', '-') if equal_pairs else ('双源差异', difference_text)
-    if len(equal_pairs) == 3:
-        return '三源一致', difference_text
-    if equal_pairs:
-        return '双源一致', difference_text
-    return '三源差异', difference_text
+        elif item['状态'] == '一致':
+            compared.update(combinations(values, 2))
+    text = '；'.join(missing + differences) or '-'
+    prefix = '三源' if len(source_rows) == 3 else '双源'
+    if differences:
+        return prefix + '差异', text
+    if not compared:
+        return '多源未校验', text
+    return ('三源一致' if len(compared) == 3 else '双源一致'), text
 
 
 def model_key(row):
     raw_name = row.get('型号') or row.get('name') or ''
     if is_missing(raw_name):
         return ''
-    name = clean_value(raw_name).lower()
+    name = unicodedata.normalize("NFKC", clean_value(raw_name)).casefold()
     if is_missing(name):
         return ''
     # 先在保留空格的原文本中删除容量尾巴，避免把 Pura 90 12GB+512GB 误读成 Pura 9012GB+512GB。
     name = re.sub(
-        r'[（(](?:\d+\s*(?:[gt]b)?\s*[+/]+\s*\d+\s*[gt]b?|\d+\s*[gt]b?)'
-        r'(?:\s*/\s*(?:全网通|[45]g版|wifi版))*[)）]',
-        '',
+        r'\((?:\d+\s*(?:[gt]b)?\s*[+/]+\s*\d+\s*[gt]b?|\d+\s*[gt]b)'
+        r'(?:\s*/\s*(?:全网通|([45]g版|wifi版)))?\)',
+        r'\1',
         name,
         flags=re.IGNORECASE,
     )
@@ -1167,9 +1223,7 @@ def model_key(row):
     # 不剥离会把同型号判成不同 family（CNMO 无法归并）；白名单词保守剥离，
     # 未知括号（可能是真实型号差异）保留。
     name = re.sub(
-        r'[（(](?:双卫星版?|高定款|高定版|钛金属特别版|钛金属版|特别版|限量版|'
-        r'冠军版|联名版|典藏版|礼盒版?|套装版|尊享版|臻享版|优享版|青春版|活力版|'
-        r'嘉年华版|lite版)[）)]',
+        r'[（(](?:高定款|高定版|礼盒版?|套装版)[）)]',
         '',
         name,
         flags=re.IGNORECASE,
@@ -1190,76 +1244,95 @@ def model_key(row):
             break
     # RSR 已唯一标识联名版本；部分来源会额外保留“保时捷设计”营销后缀。
     name = re.sub(r'(rsr)保时捷设计$', r'\1', name)
-    # 去除常见后缀
-    for suffix in ['5g版', '4g版', '5g', '4g', 'wifi版', '全网通', 'wifi']:
-        if name.endswith(suffix):
-            name = name[:-len(suffix)]
+    name = re.sub(r'^(?:xiaomi|小米)(?:redmi|红米)', 'redmi', name)
+    name = re.sub(r'^vivoiqoo', 'iqoo', name)
+    name = re.sub(r'^apple(?=iphone|ipad)', '', name)
+    name = name.removesuffix('全网通')
     # 去除末尾多余分隔符
     name = name.rstrip('/-_')
     return name
 
 
-def fuzzy_model_key(row):
-    """更激进的模糊匹配键"""
-    key = model_key(row)
-    if not key:
+def family_key(row):
+    model = model_key(row)
+    if not model:
         return ''
-    key = re.sub(r'[（(].*?[）)]', '', key)
-    key = key.replace('.', '').replace('-', '')
-    return key
+    raw = str(row.get('品牌') or row.get('brand') or '').strip()
+    brand = normalize_brand(raw) or (raw if not is_missing(raw) else derive_brand_from_name(model))
+    if model.startswith(('redmi', 'iqoo')):
+        brand = derive_brand_from_name(model)
+    prefix = model_key({'型号': brand}) if brand else ''
+    if prefix and brand in BRAND_ALIASES.values() and not model.startswith(prefix) and not derive_brand_from_name(model):
+        model = prefix + model
+    return f'{brand}|{model}'
+
+
+def version_key(row):
+    if version_conflict(row):
+        return ''
+    key = family_key(row)
+    signature = model_storage_signature(row)
+    return key + '|' + '+'.join(map(str, signature)) if key and signature else ''
+
+
+def capacity_values(value):
+    text = unicodedata.normalize('NFKC', _strip_residue(str(value or '').replace(',', '|').replace('，', '|')))
+    amounts = set()
+    card_limit = False
+    for item in re.split(r'[|,，、;；]', text):
+        if re.search(r'查看所有|是什么|虚拟|融合|加速', item):
+            continue
+        if card_limit and re.fullmatch(r'(?:最大(?:支持)?)?\s*\d+\s*[gt]b', item.strip(), re.I):
+            card_limit = False
+            continue
+        boundary = re.search(r'(?:\d+\s*[gt]b\s*)?(?:容量扩展|扩展|拓展|存储卡|内存卡|(?:tf|sd|nm)\s*卡|micro.?sd)', item, re.I)
+        main = item[:boundary.start()] if boundary else item
+        for size, unit in re.findall(r'(?<![\d.])(\d+)\s*([gt])b(?![a-z0-9])', main, re.I):
+            amounts.add(int(size) * (1024 if unit.lower() == 't' else 1))
+        card_limit = boundary and amounts and not re.search(r'不支持|\d+\s*[gt]b', item[boundary.start():], re.I) and '不支持' not in item
+    return amounts
+
+
+def version_conflict(row):
+    signature = model_storage_signature({'型号': row.get('型号') or row.get('name')})
+    if not signature:
+        return False
+    memory, storage = capacity_values(row.get('内存')), capacity_values(row.get('存储'))
+    return bool((storage and signature[-1] not in storage)
+                or (len(signature) == 2 and memory and signature[0] not in memory))
 
 
 def model_storage_signature(row):
     """Return only a concrete capacity variant encoded by the model name or fields."""
     raw_name = str(row.get('型号') or row.get('name') or '')
-    name = raw_name.replace('（', '(').replace('）', ')')
+    name = unicodedata.normalize('NFKC', raw_name)
 
     def amount(value, unit):
         return int(value) * (1024 if unit and unit.lower().startswith('t') else 1)
 
-    pair = re.search(r'(\d+)\s*(?:gb)?\s*[+/]+\s*(\d+)\s*([gt]b?)', name, re.IGNORECASE)
-    if pair:
-        return (amount(pair.group(1), 'gb'), amount(pair.group(2), pair.group(3)))
+    pairs = re.findall(r'(?<!\d)(\d{1,2})\s*(?:gb)?\s*[+/]+\s*(\d+)\s*([gt]b?)', name, re.I)
+    if pairs:
+        ram, rom, unit = pairs[0]
+        return (int(ram), amount(rom, unit)) if len(pairs) == 1 else ()
     for group in re.findall(r'\(([^)]*)\)', name):
-        amounts = re.findall(r'(\d+)\s*([gt]b?)', group, re.IGNORECASE)
-        if len(amounts) == 1:
-            return (amount(*amounts[0]),)
-    # 型号名末尾容量后缀必须带完整单位（gb/tb）。裸 "t" 是 T 系列型号后缀
-    # （小米 17T/15T、iQOO 15T 等），不是 "tb"——误解析会把型号级 base 判为
-    # 带容量签名，导致 CNMO 容量变体无法归并（model_level 分支排除）。
+        capacity = re.fullmatch(r'\s*(\d+)\s*([gt]b)\s*', group, re.IGNORECASE)
+        if capacity:
+            return (amount(*capacity.groups()),)
     suffix = re.search(r'(\d+)\s*(gb|tb)\s*$', name, re.IGNORECASE)
     if suffix:
         return (amount(suffix.group(1), suffix.group(2)),)
-    memory = re.findall(r'(\d+)\s*([gt]b?)', str(row.get('内存') or ''), re.IGNORECASE)
-    storage = re.findall(r'(\d+)\s*([gt]b?)', str(row.get('存储') or ''), re.IGNORECASE)
+    memory = capacity_values(row.get('内存'))
+    storage = capacity_values(row.get('存储'))
     if len(memory) == 1 and len(storage) == 1:
-        return (amount(*memory[0]), amount(*storage[0]))
+        return (next(iter(memory)), next(iter(storage)))
     if not memory and len(storage) == 1:
-        return (amount(*storage[0]),)
+        return (next(iter(storage)),)
     return ()
 
 
 def model_storage_signatures(row):
-    """Return concrete signatures or bounded RAM/storage option combinations."""
     concrete = model_storage_signature(row)
-    if concrete:
-        return {concrete}
-
-    def amounts(field):
-        values = re.findall(r'(\d+)\s*([gt]b?)', str(row.get(field) or ''), re.IGNORECASE)
-        return {
-            int(value) * (1024 if unit and unit.lower().startswith('t') else 1)
-            for value, unit in values
-        }
-
-    memory = amounts('内存')
-    storage = amounts('存储')
-    if memory and storage and len(memory) * len(storage) <= 16:
-        return {(ram, capacity) for ram in memory for capacity in storage}
-    if not memory and storage and len(storage) <= 8:
-        return {(capacity,) for capacity in storage}
-    return set()
-
+    return {concrete} if concrete else set()
 
 
 def brand_model_sort_key(row):
@@ -1272,8 +1345,23 @@ def source_match_sort_key(row):
     return brand_model_sort_key(row) + (model_storage_signature(row),)
 
 def norm(header):
+    label = header.strip().rstrip('：:').strip()
+    if label in ('电商报价', '参考价格', '首发价格', '上市价', '参考报价', '首发价', '电商最低报价',
+                 '最新报价', '报价日期', '上市价格', '价格', '售价', '报价'):
+        return HEADER_MAP.get(label, label)
+    if header in ('销售状态', '在售电商数', '销售状态依据', '有线充电', '无线充电', '无线反向充电',
+                  '有线反向充电', '快充协议', '屏幕材质', '屏幕分辨率', '指纹类型', '调光方式'):
+        return header
     if header in HEADER_MAP:
         return HEADER_MAP[header]
+    if '报价' in header or '价格' in header:
+        return header
+    if header in ('额定电池容量', '电池额定容量', '额定容量'):
+        return '电池额定容量'
+    if header in ('典型电池容量', '电池典型容量', '典型容量'):
+        return '电池典型容量'
+    if header in ('屏幕刷新率', '扩展容量', '容量扩展', '内存类型', '存储类型', '电池最小容量', '屏幕亮度'):
+        return header
     for key, value in HEADER_MAP.items():
         if key in header or header in key:
             return value
@@ -1458,22 +1546,94 @@ def load(path):
         return json.load(f)
 
 
+SOURCE_HOSTS = {
+    '中关村在线': 'detail.zol.com.cn',
+    '太平洋电脑网': 'product.pconline.com.cn',
+    'CNMO': 'product.cnmo.com',
+}
+
+
+def source_record(source, row):
+    url = ''
+    for key in ('url', 'param_url'):
+        try:
+            parsed = urlsplit(str(row.get(key) or ''))
+        except ValueError:
+            continue
+        if parsed.scheme == 'https' and parsed.netloc.lower() == SOURCE_HOSTS.get(source):
+            url = parsed._replace(query='', fragment='').geturl()
+            break
+    observed = str(row.get('crawl_time') or '')[:10]
+    try:
+        observed = date.fromisoformat(observed).isoformat()
+    except ValueError:
+        observed = ''
+    source_id = str(row.get('手机ID') or row.get('id') or row.get('phone_id') or '').strip()
+    price = row.get('参考报价') if is_validation_missing(row.get('价格')) else row['价格']
+    record = {'source': source, 'id': source_id, 'url': url, 'date': observed,
+              'price': normalize_cnmo_price(price)}
+    if not url and source in SOURCE_HOSTS and re.fullmatch(r'[0-9]{1,12}', source_id):
+        path = f'/mobile/{source_id}.html' if source == '太平洋电脑网' else f'/cell_phone/index{source_id}.shtml'
+        record['inferredUrl'] = 'https://' + SOURCE_HOSTS[source] + path
+    return record
+
+
+def set_identity(row):
+    row['型号键'] = family_key(row)
+    row['版本键'] = version_key(row)
+    brand = row['型号键'].partition('|')[0]
+    if brand:
+        row['品牌'] = brand
+    if version_conflict(row):
+        row.setdefault('字段证据', {})['版本核对'] = {
+            '状态': '冲突', '值': {key: str(row.get(key) or '') for key in ('型号', '内存', '存储')}}
+        pending = {}
+        for field in ('价格', '参考报价', '最新报价', '电商最低报价', '首发价', '上市价格', '报价日期'):
+            value = row.pop(field, None)
+            if not is_validation_missing(value):
+                pending[field] = str(value)
+        if pending:
+            row['字段证据']['待核报价'] = {'状态': '待核', '值': pending}
+        if '版本核对' not in row.setdefault('补抓字段', []):
+            row['补抓字段'].insert(0, '版本核对')
+        for record in row.get('来源记录', []):
+            record['price'] = ''
+
+
+def apply_source_evidence(row, source_rows):
+    evidence = field_evidence(source_rows)
+    row['验证状态'], row['交叉验证差异'] = classify_source_agreement(source_rows, evidence)
+    row['字段证据'] = evidence
+    row['补抓字段'] = [key for key, item in evidence.items() if item['状态'] != '一致']
+    row['来源记录'] = [raw.get('_source_record') or source_record(source, raw)
+                      for source, raw in source_rows.items()]
+    related = {record['id'] for record in row['来源记录'] if not is_missing(record['id'])}
+    if len(related) > 1:
+        row['关联手机ID'] = '|'.join(sorted(related))
+    row['沿用基线'] = False
+    row[SOURCE_VALIDATION_ROWS_FIELD] = source_rows
+    set_identity(row)
+    for field in ('电池额定容量', '电池典型容量', '电池最小容量', '内存类型', '存储类型'):
+        if evidence.get(field, {}).get('状态') in ('单源', '一致'):
+            row[field] = next(iter(evidence[field]['值'].values()))
+
+
 def norm_rows(rows, source):
     out = []
     for row in rows:
-        normalized = {'数据来源': source}
+        normalized = {'数据来源': source, '_source_record': source_record(source, row)}
         for key in ['品牌', '型号', '手机ID', '上市时间', '价格']:
             if key in row:
                 normalized[key] = clean_value(row[key])
 
         # 关键修复：品牌归一化
         if '品牌' in row:
-            normalized['品牌'] = normalize_brand(row['品牌'])
+            normalized['品牌'] = normalize_brand(row['品牌']) or normalized['品牌']
 
         if 'name' in row and '型号' not in normalized:
             normalized['型号'] = row['name']
-        if 'id' in row and '手机ID' not in normalized:
-            normalized['手机ID'] = row['id']
+        if '手机ID' not in normalized and normalized['_source_record']['id']:
+            normalized['手机ID'] = normalized['_source_record']['id']
 
         # 品牌回填：如果爬虫未提供品牌，从型号名推导
         if not normalized.get('品牌') or normalized['品牌'] == '-':
@@ -1488,7 +1648,9 @@ def norm_rows(rows, source):
                     normalized['品牌'] = normalize_brand(derived)
 
         for key, val in row.items():
-            if key in FIXED or key in ['id', 'name', 'url', 'crawl_time', 'param_url', 'phone_id', 'brand']:
+            if key in ('品牌', '型号', '手机ID', '上市时间', '价格', '数据来源', '验证状态', '交叉验证差异',
+                       'id', 'name', 'url', 'crawl_time', 'param_url', 'phone_id', 'brand', '_source_record',
+                       SOURCE_VALIDATION_ROWS_FIELD, '来源记录', '型号键', '版本键', '补抓字段', '字段证据', '沿用基线'):
                 continue
             unified = norm(key)
             if unified in normalized and normalized[unified] not in ('', '-'):
@@ -1499,28 +1661,26 @@ def norm_rows(rows, source):
                 normalized[unified] = clean_spec_value(unified, val)
 
         add_derived_fields(normalized)
+        if normalize_cnmo_price(normalized.get('参考报价')):
+            normalized['价格'] = normalized['参考报价']
+        if not is_validation_missing(normalized.get('价格')):
+            normalized['_source_record']['price'] = normalize_cnmo_price(normalized['价格'])
 
         out.append(normalized)
     return out
 
 
 def merge_verified_rows(zol_rows, pconline_rows, all_fields):
-    # 第一级索引: 精确匹配
     pconline_exact = {}
-    # 第二级索引: 模糊匹配
-    pconline_fuzzy = {}
     for row in sorted(pconline_rows, key=source_match_sort_key):
-        exact = model_key(row)
-        fuzzy = fuzzy_model_key(row)
-        if exact:
+        exact = family_key(row)
+        if exact and not version_conflict(row):
             pconline_exact.setdefault(exact, []).append(row)
-        if fuzzy and fuzzy != exact:
-            pconline_fuzzy.setdefault(fuzzy, []).append(row)
     used_pconline = set()
 
     def row_identity(row):
         return (
-            model_key(row),
+            family_key(row),
             model_storage_signature(row),
             str(row.get('手机ID') or row.get('id') or row.get('型号') or row.get('name') or ''),
         )
@@ -1541,7 +1701,9 @@ def merge_verified_rows(zol_rows, pconline_rows, all_fields):
 
     def combine_rows(zol_row, pconline_row):
         combined = {}
-        differences = []
+        aggregate = not model_storage_signature(zol_row)
+        group = ('内存', '存储', '价格')
+        owner = max((zol_row, pconline_row), key=lambda r: sum(not is_missing(r.get(k)) for k in group))
         # 跳过比较的字段（数据结构差异大，不适合语义比较）
         skip_compare_fields = {
             '摄像头参数', '前置视频', '后置视频', '摄像头特色', '其他摄像头参数',
@@ -1551,6 +1713,10 @@ def merge_verified_rows(zol_rows, pconline_rows, all_fields):
         for field in all_fields:
             if field in ('数据来源', '验证状态', '交叉验证差异'):
                 continue
+            if aggregate and field in group:
+                if not is_missing(owner.get(field)):
+                    combined[field] = owner[field]
+                continue
             zol_val = clean_value(zol_row.get(field, '-'))
             pc_val = clean_value(pconline_row.get(field, '-'))
             if is_missing(zol_val) and is_missing(pc_val):
@@ -1559,8 +1725,8 @@ def merge_verified_rows(zol_rows, pconline_rows, all_fields):
                 combined[field] = pc_val
             elif is_missing(pc_val):
                 combined[field] = zol_val
-            elif field == '型号' and (model_key(zol_row) == model_key(pconline_row) or fuzzy_model_key(zol_row) == fuzzy_model_key(pconline_row)):
-                combined[field] = min([zol_val, pc_val], key=lambda value: len(str(value)))
+            elif field in ('型号', '手机ID', '价格', '品牌', '内存', '存储'):
+                combined[field] = zol_val
             elif field in skip_compare_fields:
                 # 结构差异字段，直接取 ZOL 值，不标记为差异
                 combined[field] = zol_val
@@ -1568,25 +1734,18 @@ def merge_verified_rows(zol_rows, pconline_rows, all_fields):
                 combined[field] = zol_val  # 优先保留简洁版（通常ZOL更规范）
             else:
                 combined[field] = f"中关村在线: {zol_val} | 太平洋电脑网: {pc_val}"
-                differences.append(f"{field}: 中关村在线={zol_val}; 太平洋电脑网={pc_val}")
 
         source_rows = {
             '中关村在线': zol_row,
             '太平洋电脑网': pconline_row,
         }
-        status, validation_differences = classify_source_agreement(source_rows)
         combined['数据来源'] = '中关村在线+太平洋电脑网'
-        combined['验证状态'] = status
-        combined['交叉验证差异'] = validation_differences
-        combined[SOURCE_VALIDATION_ROWS_FIELD] = source_rows
+        apply_source_evidence(combined, source_rows)
         return combined
 
     for zol_row in sorted(zol_rows, key=source_match_sort_key):
-        key = model_key(zol_row)
-        pconline_row = pick_matching_pconline(pconline_exact.get(key), zol_row)
-        if not pconline_row:
-            fuzzy = fuzzy_model_key(zol_row)
-            pconline_row = pick_matching_pconline(pconline_fuzzy.get(fuzzy), zol_row)
+        key = family_key(zol_row)
+        pconline_row = None if version_conflict(zol_row) else pick_matching_pconline(pconline_exact.get(key), zol_row)
         if pconline_row:
             used_pconline.add(row_identity(pconline_row))
             merged.append(combine_rows(zol_row, pconline_row))
@@ -1595,7 +1754,7 @@ def merge_verified_rows(zol_rows, pconline_rows, all_fields):
         row['数据来源'] = '中关村在线'
         row['验证状态'] = '单源'
         row.setdefault('交叉验证差异', '-')
-        row[SOURCE_VALIDATION_ROWS_FIELD] = {'中关村在线': zol_row}
+        apply_source_evidence(row, {'中关村在线': zol_row})
         merged.append(row)
 
     for pconline_row in sorted(pconline_rows, key=source_match_sort_key):
@@ -1604,11 +1763,11 @@ def merge_verified_rows(zol_rows, pconline_rows, all_fields):
         row = dict(pconline_row)
         # 关键：单源记录也要品牌归一化
         if '品牌' in row:
-            row['品牌'] = normalize_brand(row['品牌'])
+            row['品牌'] = normalize_brand(row['品牌']) or row['品牌']
         row['数据来源'] = '太平洋电脑网'
         row['验证状态'] = '单源'
         row.setdefault('交叉验证差异', '-')
-        row[SOURCE_VALIDATION_ROWS_FIELD] = {'太平洋电脑网': pconline_row}
+        apply_source_evidence(row, {'太平洋电脑网': pconline_row})
         merged.append(row)
 
     return merged
@@ -1617,56 +1776,19 @@ def merge_verified_rows(zol_rows, pconline_rows, all_fields):
 def append_unique_single_source(base_rows, extra_rows, source):
     family_index = {}
     for index, row in enumerate(base_rows):
-        family = model_key(row)
-        if family:
-            family_index.setdefault(family, []).append(index)
+        family = family_key(row)
+        if family and not version_conflict(row):
+            family_index.setdefault((family, model_storage_signature(row)), []).append(index)
     appended = []
     matched = 0
     appended_keys = set()
-    fuzzy_index = {}
-    for index, row in enumerate(base_rows):
-        fk = fuzzy_model_key(row)
-        if fk:
-            fuzzy_index.setdefault(fk, []).append(index)
     for extra_row in extra_rows:
-        family = model_key(extra_row)
+        family = family_key(extra_row)
         signature = model_storage_signature(extra_row)
-        signature_options = model_storage_signatures(extra_row)
-        candidates = family_index.get(family, [])
-        if not candidates:
-            # SPU 级兜底：型号名有细微差异（标点/空格/大小写/营销后缀）时
-            # fuzzy_model_key 相同仍视为同一 SPU 的候选，交给签名/型号级分支判定。
-            fk = fuzzy_model_key(extra_row)
-            if fk and fk != family:
-                candidates = fuzzy_index.get(fk, [])
-        exact_variant = [
-            index for index in candidates
-            if signature and model_storage_signature(base_rows[index]) == signature
-        ]
-        matched_index = exact_variant[0] if len(exact_variant) == 1 else None
-        if matched_index is None and signature_options:
-            compatible = [
-                index for index in candidates
-                if signature_options & model_storage_signatures(base_rows[index])
-            ]
-            if len(compatible) == 1:
-                matched_index = compatible[0]
-        if matched_index is None:
-            # 型号级 base（型号名无容量变体）也接受带容量 extra 的归并：
-            # CNMO 以"型号×配置"粒度收录（如 iQOO 13(12+512GB)），
-            # 而 ZOL/PConline 多为型号级（iQOO 13），二者本属同一型号，
-            # 不应因容量签名差异把 CNMO 变体全部降为单源。
-            # 判断依据从"字段是否携带任何容量"（model_storage_signatures 非空）
-            # 改为"型号名是否为型号级"（model_storage_signature 为空）：
-            # 型号级 base 的 内存/存储 字段常只列出部分配置（如 256GB|512GB|1TB），
-            # 用字段容量排除型号级 base 会把本可归并的变体误判为单源（线上 gap 主因）。
-            # 仍保持唯一候选守卫：多于一个型号级 base 时归并视为歧义不执行。
-            # 归并后 classify_source_agreement 仍会对真实容量冲突（如 16GB vs 12GB）
-            # 标记"双源差异"并保留两源原值，只让差异在多源行中可见，不折叠冲突。
-            model_level = [index for index in candidates if not model_storage_signature(base_rows[index])]
-            if len(model_level) == 1:
-                matched_index = model_level[0]
-
+        candidates = [] if version_conflict(extra_row) else family_index.get((family, signature), [])
+        matched_index = candidates[0] if len(candidates) == 1 else None
+        if matched_index is not None and source in base_rows[matched_index].get("数据来源", "").split("+"):
+            matched_index = None
         if matched_index is not None:
             row = base_rows[matched_index]
             sources = [item for item in str(row.get('数据来源', '')).split('+') if item]
@@ -1675,19 +1797,14 @@ def append_unique_single_source(base_rows, extra_rows, source):
                 row['数据来源'] = '+'.join(sources)
             source_rows = dict(row.get(SOURCE_VALIDATION_ROWS_FIELD) or {})
             if not source_rows:
-                source_rows = {name: row for name in sources if name != source}
+                source_rows = {name: dict(row) for name in sources if name != source}
             source_rows[source] = extra_row
-            related_ids = {item.strip() for item in str(row.get('关联手机ID', '')).split('|') if item.strip()}
-            for source_row in source_rows.values():
-                source_id = str(source_row.get('手机ID') or source_row.get('id') or '').strip()
-                if source_id:
-                    related_ids.add(source_id)
-            if related_ids:
-                row['关联手机ID'] = '|'.join(sorted(related_ids))
-            status, validation_differences = classify_source_agreement(source_rows)
-            row['验证状态'] = status
-            row['交叉验证差异'] = validation_differences
-            row[SOURCE_VALIDATION_ROWS_FIELD] = source_rows
+            for key, value in extra_row.items():
+                if not signature and key in ('内存', '存储', '价格'):
+                    continue
+                if key not in ('数据来源', '手机ID', '型号', '验证状态', '交叉验证差异', '_source_record') and is_missing(row.get(key)):
+                    row[key] = value
+            apply_source_evidence(row, source_rows)
             matched += 1
             continue
 
@@ -1698,11 +1815,11 @@ def append_unique_single_source(base_rows, extra_rows, source):
             continue
         row = dict(extra_row)
         if '品牌' in row:
-            row['品牌'] = normalize_brand(row['品牌'])
+            row['品牌'] = normalize_brand(row['品牌']) or row['品牌']
         row['数据来源'] = source
         row['验证状态'] = '单源'
         row.setdefault('交叉验证差异', '-')
-        row[SOURCE_VALIDATION_ROWS_FIELD] = {source: extra_row}
+        apply_source_evidence(row, {source: extra_row})
         appended.append(row)
         if identity:
             appended_keys.add(identity)
@@ -1740,9 +1857,14 @@ def collect_fields(rows):
     fields = []
     for row in rows:
         for key in row:
-            if key not in FIXED and key not in fields:
+            if key not in FIXED and key not in fields and key not in ('_source_record', SOURCE_VALIDATION_ROWS_FIELD):
                 fields.append(key)
     return FIXED + fields
+
+
+def csv_row(row):
+    return {key: json.dumps(v, ensure_ascii=False, separators=(',', ':')) if isinstance(v, (dict, list)) else v
+            for key, v in row.items()}
 
 
 def write_csv(path, rows, fieldnames):
@@ -1750,7 +1872,7 @@ def write_csv(path, rows, fieldnames):
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         for row in rows:
-            writer.writerow({key: row.get(key, '-') for key in fieldnames})
+            writer.writerow(csv_row({key: row.get(key, '-') for key in fieldnames}))
 
 
 def write_json(path, rows):
@@ -1793,6 +1915,7 @@ def main():
     all_rows.sort(key=source_match_sort_key)
     for row in all_rows:
         row.pop(SOURCE_VALIDATION_ROWS_FIELD, None)
+        row.pop('_source_record', None)
     before_final_guard = len(all_rows)
     all_rows = guard_publish_rows(all_rows)
     print(f"CNMO单源追加:{len(cnmo_appended_in_scope)} 范围外丢弃:{cnmo_out_of_scope} 来源覆盖匹配:{cnmo_matched}")

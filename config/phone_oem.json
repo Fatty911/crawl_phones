@@ -1,0 +1,45 @@
+[
+  {
+    "brand": "小米", "models": ["小米15 Pro", "Xiaomi 15 Pro"],
+    "url": "https://www.mi.com/prod/xiaomi-15-pro/specs",
+    "title": "Xiaomi 15 Pro",
+    "variants": ["12+256", "16+512", "16+1024"],
+    "variantSource": "https://www.mi.com/shop/buy/detail?cfrom=search&product_id=20603",
+    "anchors": ["小米15 Pro", "6100mAh小米金沙江电池"]
+  },
+  {
+    "brand": "荣耀", "models": ["荣耀Magic7 Pro", "HONOR Magic7 Pro"],
+    "url": "https://www.honor.com/cn/phones/honor-magic7-pro/spec/",
+    "title": "荣耀Magic7 Pro参数配置-规格性能 | 荣耀官方网站",
+    "variants": ["12+256", "16+512", "16+1024"],
+    "anchors": ["存储12GB+256GB16GB+512GB16GB+1TB"]
+  },
+  {
+    "brand": "华为", "models": ["华为Pura 80 Pro", "HUAWEI Pura 80 Pro"],
+    "url": "https://consumer.huawei.com/cn/phones/pura80-pro/specs/",
+    "title": "HUAWEI Pura 80 Pro 规格参数 - 华为官网",
+    "variants": ["12+256", "12+512", "12+1024"],
+    "anchors": ["运行内存12GB RAM", "机身内存256GB/512GB/1TB ROM"]
+  },
+  {
+    "brand": "OPPO", "models": ["OPPO Find X8 Pro"],
+    "url": "https://www.oppo.com/cn/smartphones/series-find-x/find-x8-pro/specs/",
+    "title": "OPPO Find X8 Pro 产品参数 | OPPO 官方网站",
+    "variants": ["12+256", "12+512", "16+512", "16+1024"],
+    "anchors": ["进网设备型号：PKC110", "12GB+256GB，12GB+512GB，16GB+512GB，16GB+1TB"]
+  },
+  {
+    "brand": "vivo", "models": ["vivo X200 Pro"],
+    "url": "https://m.vivo.com.cn/vivo/param/x200pro",
+    "title": "vivo X200 Pro 专业影像旗舰 - vivo官方网站",
+    "variants": ["12+256", "16+512", "16+1024"],
+    "anchors": ["vivo X200 Pro（12GB+256GB）", "vivo X200 Pro（16GB+512GB）", "vivo X200 Pro（16GB+1TB）"]
+  },
+  {
+    "brand": "苹果", "models": ["苹果iPhone 17 Pro", "Apple iPhone 17 Pro", "iPhone 17 Pro"],
+    "url": "https://support.apple.com/zh-cn/125090",
+    "title": "iPhone 17 Pro - 技术规格 - 官方 Apple 支持 (中国)",
+    "variants": ["256", "512", "1024"],
+    "anchors": ["容量256GB512GB1TB尺寸与重量"]
+  }
+]

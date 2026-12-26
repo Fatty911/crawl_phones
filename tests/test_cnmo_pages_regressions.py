@@ -37,7 +37,10 @@ def load_script_module(name: str, path: Path):
 
 
 class PagesFilteringTests(unittest.TestCase):
-    def test_pages_filters_min_year_plus_and_computes_cards_from_filtered_rows(self) -> None:
+    def test_phone_filter_interactions(self) -> None:
+        subprocess.run(["node", "--test", "tests/phone_ui.test.js"], cwd=ROOT, check=True, timeout=30)
+
+    def test_pages_filters_rolling_months_and_computes_cards_from_filtered_rows(self) -> None:
         node = r"""
 const fs = require("fs");
 const vm = require("vm");
@@ -93,6 +96,7 @@ function getElement(id) {
 const document = {
   getElementById: getElement,
   createElement(tag) { const el = new Element(""); el.tagName = tag.toUpperCase(); return el; },
+  createTextNode(text) { const el = new Element(""); el.textContent = text; return el; },
   createDocumentFragment() { return new Element(""); },
   addEventListener() {},
   body: new Element("body"),
@@ -112,10 +116,11 @@ const staleManifest = {
   files: {latestJson: "data/latest.json", latestCsv: "data/latest.csv"},
 };
 function fetch(url) {
-  const payload = url.includes("manifest") ? staleManifest : rows;
+  const payload = url.includes("manifest") ? staleManifest : url.includes("filter_conditions") ?
+    JSON.parse(fs.readFileSync("docs/phones/filter_conditions.json", "utf8")) : rows;
   return Promise.resolve({ok: true, json: () => Promise.resolve(payload)});
 }
-const window = {};
+const window = { addEventListener() {} };
 const navigator = { clipboard: { writeText() { return Promise.resolve(); } } };
 const sandbox = {
   console, document, localStorage, fetch, window, navigator,
@@ -130,9 +135,12 @@ const sandbox = {
   crypto: { getRandomValues(arr) { for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256); return arr; } },
 };
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync("docs/phones/catalogue.js", "utf8"), sandbox);
+vm.runInContext(fs.readFileSync("docs/phones/phone-core.js", "utf8"), sandbox);
 vm.runInContext(fs.readFileSync("docs/phones/app.js", "utf8"), sandbox);
 setTimeout(() => {
-  const ids = ["visibleCount", "totalCount", "zolCount", "pconlineCount", "cnmoCount", "verifiedCount", "dataMeta"];
+  const ids = ["visibleCount", "totalCount", "zolCount", "pconlineCount", "cnmoCount", "verifiedCount", "dataMeta",
+               "coverageCount", "conflictCount", "uncheckedCount"];
   const output = Object.fromEntries(ids.map((id) => [id, getElement(id).textContent]));
   process.stdout.write(JSON.stringify(output));
 }, 50);
@@ -165,19 +173,29 @@ setTimeout(() => {
             }
         )
 
-        def release_year(row):
-            for field in ["上市时间", "国内发布时间", "发布时间", "发布日期", "上市日期"]:
-                match = re.search(r"(^|[^\d])((?:19|20)\d{2})(?!\d)", str(row.get(field, "")))
-                if match:
-                    return int(match.group(2))
-            return None
+        today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
+        current = today.year * 12 + today.month
 
-        filtered = [row for row in rows if (release_year(row) or 0) >= (datetime.date.today().year - 2)]
+        def in_window(row):
+            for field in ["上市时间", "国内发布时间", "发布时间", "发布日期", "上市日期"]:
+                match = re.search(r"(?:^|[^\d])((?:19|20)\d{2})(?!\d)(?:\s*[年./-][,，\s]*(\d{1,2})(?!\d)(?:[月./-]\s*(\d{1,2})(?!\d))?)?", str(row.get(field, "")))
+                if match:
+                    year = int(match.group(1))
+                    if not match.group(2):
+                        return year * 12 + 1 <= current and year * 12 + 12 >= current - 35
+                    month = int(match.group(2))
+                    if year == today.year and month == today.month and int(match.group(3) or 0) > today.day:
+                        return False
+                    return 1 <= month <= 12 and current - 35 <= year * 12 + month <= current
+            return False
+
+        filtered = [row for row in rows if in_window(row)]
         source_count = lambda source: sum(source in str(row.get("数据来源", "")) for row in rows)
-        verified_count = sum(
-            bool(row.get("验证状态")) and row.get("验证状态") != "单源"
-            for row in rows
-        )
+        verified_count = sum(row.get("验证状态") in ("双源一致", "三源一致") for row in rows)
+        coverage = sum(sum(source in str(row.get("数据来源", "")) for source in ("中关村在线", "太平洋电脑网", "CNMO")) >= 2 for row in rows)
+        self.assertEqual(str(coverage), metrics["coverageCount"])
+        self.assertEqual(str(sum(row.get("验证状态") in ("双源差异", "三源差异") for row in rows)), metrics["conflictCount"])
+        self.assertEqual(str(sum(row.get("验证状态") == "多源未校验" for row in rows)), metrics["uncheckedCount"])
         self.assertEqual(str(len(filtered)), metrics["visibleCount"])
         self.assertEqual(str(len(rows)), metrics["totalCount"])
         self.assertEqual(str(source_count("中关村在线")), metrics["zolCount"])
@@ -214,28 +232,27 @@ class ShanzhaiBrandTests(unittest.TestCase):
 
 
 class SpuVariantBracketTests(unittest.TestCase):
-    """spu_config_key：型号变体括号数字优先于 内存/存储 字段（字段错位容错）。"""
 
     def _key(self, row):
         verify_mod = load_script_module("verify_publish_superset", ROOT / "scripts" / "verify_publish_superset.py")
         return verify_mod.spu_config_key(row)
 
-    def test_variant_bracket_wins_over_field(self) -> None:
-        # 型号 12GB/256GB 但内存字段 16GB（旧数据错位）——仍按型号括号匹配
+    def test_variant_bracket_conflict_cannot_cover_real_version(self) -> None:
         key = self._key({"型号": "iQOO 15(12GB/256GB)", "内存": "16GB", "存储": "256GB"})
-        self.assertEqual(key, "spu:iqoo15|12|256")
+        self.assertTrue(key.startswith("conflict:"))
+        self.assertNotEqual(key, self._key({"型号": "iQOO 15(12GB/256GB)"}))
 
     def test_plus_bracket_parsed(self) -> None:
         key = self._key({"型号": "一加Ace 6T(12+512GB)", "内存": "12GB", "存储": "512GB"})
-        self.assertEqual(key, "spu:一加ace6t|12|512")
+        self.assertEqual(key, "spu:一加|oneplusace6t|12+512")
 
     def test_no_bracket_falls_back_to_fields(self) -> None:
         key = self._key({"型号": "vivo X200", "内存": "12GB", "存储": "256GB"})
-        self.assertEqual(key, "spu:vivox200|12|256")
+        self.assertEqual(key, "spu:vivo|vivox200|12+256")
 
     def test_fullwidth_bracket(self) -> None:
         key = self._key({"型号": "红米K80（16GB+512GB）", "内存": "16GB", "存储": "512GB"})
-        self.assertEqual(key, "spu:红米k80|16|512")
+        self.assertEqual(key, "spu:红米|redmik80|16+512")
 
 
 class CnmoCrawlerTests(unittest.TestCase):
@@ -846,7 +863,59 @@ class ThreeSourceValidationStatusTests(unittest.TestCase):
         self.assertEqual("三源一致", status)
         self.assertEqual("-", differences)
 
-    def test_each_possible_equal_pair_is_dual_source_consistent(self) -> None:
+    def test_missing_third_reading_does_not_hide_two_source_conflict(self) -> None:
+        rows = {"中关村在线": {"电池": "5000mAh", "处理器": "骁龙"},
+                "太平洋电脑网": {"电池": "4600mAh", "处理器": "骁龙"}, "CNMO": {"处理器": "骁龙"}}
+        status, differences = self.merge.classify_source_agreement(rows)
+        self.assertEqual(status, "三源差异")
+        self.assertIn("CNMO缺失电池", differences)
+        self.assertIn("4600mAh", differences)
+        self.assertEqual(self.merge.field_evidence(rows)["电池"]["状态"], "冲突")
+
+    def test_spec_readings_separate_units_and_modes(self) -> None:
+        rows = {"中关村在线": {"存储": "1TB|UFS 4.0", "内存": "12GB|LPDDR5X",
+                              "电池": "典型容量5000mAh 额定容量4900mAh", "有线充电": "80W|无线反向充电5W"},
+                "CNMO": {"存储": "1024GB", "内存": "12GB|LPDDR5", "电池": "4900mAh(额定值)", "无线充电": "50W"}}
+        evidence = self.merge.field_evidence(rows)
+        self.assertEqual(evidence["存储"]["状态"], "一致")
+        self.assertEqual(evidence["内存"]["状态"], "一致")
+        self.assertEqual(evidence["内存类型"]["状态"], "冲突")
+        self.assertEqual(evidence["电池额定容量"]["状态"], "一致")
+        self.assertEqual(evidence["电池典型容量"]["值"], {"中关村在线": "5000mAh"})
+        self.assertEqual(evidence["无线充电"]["值"], {"CNMO": "50W"})
+        self.assertEqual(evidence["无线反向充电"]["值"], {"中关村在线": "无线反向充电5W"})
+
+    def test_mixed_quotes_and_source_link_boundaries(self) -> None:
+        record = self.merge.source_record("CNMO", {"id": "123", "价格": "￥2999￥3299",
+                                                  "url": "https://product.cnmo.com.evil.example/x"})
+        self.assertEqual((record["date"], record["url"], record["price"]), ("", "", ""))
+        self.assertEqual(record["inferredUrl"], "https://product.cnmo.com/cell_phone/index123.shtml")
+        clean = self.merge.source_record("中关村在线", {"phone_id": "456", "参考报价": "￥3999￥3999",
+            "url": "https://detail.zol.com.cn/cell_phone/index456.shtml?ref=test", "crawl_time": "2026-07-12T09:23:45"})
+        self.assertEqual((clean["price"], clean["date"], clean["id"]), ("3999", "2026-07-12", "456"))
+        self.assertEqual(clean["url"], "https://detail.zol.com.cn/cell_phone/index456.shtml")
+
+    def test_version_conflict_is_not_evidence_for_other_sku(self) -> None:
+        self.assertEqual(self.merge.capacity_values("256GB|MicroSD卡|1TB"), {256})
+        self.assertEqual(self.merge.capacity_values("256GB|512GB|1TB"), {256, 512, 1024})
+        a = {"型号": "iQOO 15(12GB/256GB)", "内存": "16GB", "存储": "256GB", "价格": "4599"}
+        b = dict(a, 内存="12GB", 价格="3999")
+        merged = self.merge.merge_verified_rows([a], [b], self.merge.collect_fields([a, b]))
+        self.assertEqual(len(merged), 2)
+        self.assertIn("版本核对", merged[0]["补抓字段"])
+        self.assertEqual(merged[0]["版本键"], "")
+        self.assertEqual(merged[0]["来源记录"][0]["price"], "")
+        self.assertTrue(merged[1]["版本键"].endswith("|12+256"))
+
+    def test_brand_identity_and_sku_boundaries(self) -> None:
+        a = {"型号": "华为 Pura 90（12GB/1TB）"}
+        b = {"品牌": "HUAWEI", "型号": "Pura90(12+1024GB)"}
+        self.assertEqual(self.merge.version_key(a), self.merge.version_key(b))
+        self.assertNotEqual(self.merge.family_key({"型号": "示例 5G"}), self.merge.family_key({"型号": "示例 4G"}))
+        self.assertNotEqual(self.merge.family_key({"型号": "示例(青春版)"}), self.merge.family_key({"型号": "示例"}))
+        self.assertEqual(self.merge.model_storage_signatures({"内存": "8GB|16GB", "存储": "256GB|512GB"}), set())
+
+    def test_two_equal_sources_do_not_hide_third_source_conflict(self) -> None:
         source_names = ("中关村在线", "太平洋电脑网", "CNMO")
         for equal_pair in ((0, 1), (0, 2), (1, 2)):
             with self.subTest(equal_pair=equal_pair):
@@ -857,7 +926,7 @@ class ThreeSourceValidationStatusTests(unittest.TestCase):
 
                 status, differences = self.merge.classify_source_agreement(rows)
 
-                self.assertEqual("双源一致", status)
+                self.assertEqual("三源差异", status)
                 self.assertNotEqual("-", differences)
 
     def test_three_complete_different_sources_are_three_source_different(self) -> None:
@@ -982,8 +1051,8 @@ class MergeCnmoCoverageTests(unittest.TestCase):
         for alias in ("定位系统", "WiFi(WLAN)", "NFC功能", "机身颜色"):
             self.assertNotIn(alias, row)
         self.assertEqual("支持MicroSD", row["容量扩展"])
-        self.assertEqual("1TB", row["存储"])
-        self.assertNotIn("扩展容量", row)
+        self.assertEqual("1TB", row["扩展容量"])
+        self.assertNotIn("存储", row)
         self.assertEqual("双卡双待", row["网络模式"])
         self.assertEqual("5G，4G", row["网络类型"])
         self.assertEqual("全网通5G", row["网络制式"])
@@ -1005,7 +1074,8 @@ class MergeCnmoCoverageTests(unittest.TestCase):
         )[0]
 
         self.assertEqual("16GB|LPDDR5X Ultra", row["内存"])
-        self.assertEqual("256GB|UFS 4.0|不支持容量扩展", row["存储"])
+        self.assertEqual("256GB|UFS 4.0", row["存储"])
+        self.assertIn("无扩展卡功能", row["容量扩展"])
         self.assertNotIn("游戏运行", row["内存"])
         self.assertNotRegex(row["存储"], r"照片|歌曲")
 
@@ -1052,11 +1122,11 @@ class MergeCnmoCoverageTests(unittest.TestCase):
         ]
         appended, matched = self.merge.append_unique_single_source(base, extra, "CNMO")
 
-        self.assertEqual([], appended)
-        self.assertEqual(1, matched)
+        self.assertEqual(0, matched)
+        self.assertEqual(["1624724"], [r["手机ID"] for r in appended])
         self.assertEqual("1397100", base[0]["手机ID"])
-        self.assertEqual("太平洋电脑网+CNMO", base[0]["数据来源"])
-        self.assertEqual("1397100|1624724", base[0]["关联手机ID"])
+        self.assertEqual("太平洋电脑网", base[0]["数据来源"])
+        self.assertNotIn("关联手机ID", base[0])
 
     def test_cnmo_single_source_scope_keeps_china_and_global_best_sellers(self) -> None:
         allowed_rows = [
@@ -1106,7 +1176,7 @@ class MergeCnmoCoverageTests(unittest.TestCase):
         self.assertEqual("中关村在线+CNMO", base[0]["数据来源"])
         self.assertEqual("多源未校验", base[0]["验证状态"])
 
-    def test_capacity_parentheses_with_network_annotation_match_plain_capacity(self) -> None:
+    def test_network_annotation_preserved_for_matching(self) -> None:
         base = [
             {
                 "型号": "测试 Pro（12GB/1TB/5G版）",
@@ -1117,35 +1187,29 @@ class MergeCnmoCoverageTests(unittest.TestCase):
         extra = [{"型号": "测试 Pro(12+1T)", "数据来源": "CNMO", "验证状态": "单源"}]
         appended, matched = self.merge.append_unique_single_source(base, extra, "CNMO")
 
-        self.assertEqual(self.merge.model_key(base[0]), self.merge.model_key(extra[0]))
-        self.assertEqual([], appended)
-        self.assertEqual(1, matched)
-        self.assertEqual("中关村在线+CNMO", base[0]["数据来源"])
+        self.assertNotEqual(self.merge.model_key(base[0]), self.merge.model_key(extra[0]))
+        self.assertEqual(1, len(appended))
+        self.assertEqual(0, matched)
+        self.assertEqual("中关村在线", base[0]["数据来源"])
 
-        different_capacity = [{"型号": "测试 Pro(8+1T)", "数据来源": "CNMO", "验证状态": "单源"}]
+        different_capacity = [{"型号": "测试 Pro(8+1T/5G版)", "数据来源": "CNMO", "验证状态": "单源"}]
         appended, matched = self.merge.append_unique_single_source(base, different_capacity, "CNMO")
         self.assertEqual(0, matched)
         self.assertEqual(1, len(appended))
 
-    def test_capacity_unknown_base_row_merges_unique_capacity_extra(self) -> None:
-        """型号级 base（无容量签名）应接受唯一带容量 extra 归并：
-        CNMO 容量变体（Hi nova 10(8+128GB)）与 ZOL/PConline 型号级
-        （Hi nova 10）同属一个型号，不应降为单源。"""
+    def test_capacity_unknown_base_retains_unique_capacity_extra(self) -> None:
         base = [{"型号": "测试 Pro", "数据来源": "中关村在线", "验证状态": "单源"}]
         extra = [{"型号": "测试 Pro(12+1T)", "数据来源": "CNMO", "验证状态": "单源"}]
         appended, matched = self.merge.append_unique_single_source(base, extra, "CNMO")
 
         self.assertEqual((), self.merge.model_storage_signature(base[0]))
         self.assertEqual((12, 1024), self.merge.model_storage_signature(extra[0]))
-        self.assertEqual([], appended)
-        self.assertEqual(1, matched)
-        self.assertEqual("中关村在线+CNMO", base[0]["数据来源"])
-        self.assertEqual("多源未校验", base[0]["验证状态"])
+        self.assertEqual(1, len(appended))
+        self.assertEqual(0, matched)
+        self.assertEqual("中关村在线", base[0]["数据来源"])
+        self.assertEqual("单源", appended[0]["验证状态"])
 
-    def test_model_level_base_with_field_capacity_options_merges_variant_extras(self) -> None:
-        """型号级 base 的 内存/存储 字段携带规格列表（256GB|512GB|1TB）时，
-        仍应接受同型号带容量 extra 归并：字段容量列表常只列出部分配置，
-        用它排除型号级 base 会把本可归并的 CNMO 变体误判为单源（线上 gap 主因）。"""
+    def test_model_level_capacity_options_keep_variants_independent(self) -> None:
         base = [
             {
                 "型号": "iQOO 13", "品牌": "iQOO", "数据来源": "太平洋电脑网", "验证状态": "单源",
@@ -1158,11 +1222,10 @@ class MergeCnmoCoverageTests(unittest.TestCase):
         self.assertEqual((12, 512), self.merge.model_storage_signature(extra[0]))
         appended, matched = self.merge.append_unique_single_source(base, extra, "CNMO")
 
-        self.assertEqual([], appended)
-        self.assertEqual(1, matched)
-        self.assertEqual("太平洋电脑网+CNMO", base[0]["数据来源"])
-        # 归并不折叠冲突：型号级 base 的内存值（LPDDR5X Ultra）与变体（12GB）仍判差异
-        self.assertIn("差异", base[0]["验证状态"])
+        self.assertEqual(1, len(appended))
+        self.assertEqual(0, matched)
+        self.assertEqual("太平洋电脑网", base[0]["数据来源"])
+        self.assertEqual("CNMO", appended[0]["数据来源"])
 
     def test_different_capacity_variants_do_not_cross_match_into_model_level_base(self) -> None:
         """不同容量变体之间不得相互归并：型号级 base 只吸收其容量落在
@@ -1382,11 +1445,12 @@ class PagesPaginationContractTests(unittest.TestCase):
         self.assertIn('id="goPage"', html)
         self.assertIn("function jumpToPage()", script)
 
-    def test_pages_count_any_non_single_source_status_as_verified(self) -> None:
-        script = (ROOT / "docs/phones/app.js").read_text(encoding="utf-8")
-        self.assertIn('row["验证状态"] && row["验证状态"] !== "单源"', script)
-        self.assertIn('badge.textContent = vs', script)
-        self.assertIn('els.verifiedCount.textContent = String(multiSourceCount)', script)
+    def test_pages_expose_coverage_and_evidence_separately(self) -> None:
+        html = (ROOT / "docs/phones/index.html").read_text(encoding="utf-8")
+        for field in ("coverageCount", "verifiedCount", "conflictCount", "uncheckedCount", "versionCount"):
+            self.assertIn(f'id="{field}"', html)
+        self.assertLess(html.index('src="catalogue.js"'), html.index('src="phone-core.js"'))
+        self.assertLess(html.index('src="phone-core.js"'), html.index('src="app.js"'))
 
 
 class CnmoDatasetValidationTests(unittest.TestCase):
@@ -1492,7 +1556,10 @@ class CnmoWorkflowTests(unittest.TestCase):
         # deploy-pages job 不再写在 merge-and-deploy.yml 里，改从拆分后的文件取部署段。
         deploy_text = (ROOT / ".github/workflows/deploy-pages.yml").read_text(encoding="utf-8")
         deploy_job = deploy_text.split("  deploy-pages:", 1)[1]
-        self.assertIn('cp "release-files/merged_phones_${DATE}.csv"', deploy_job)
+        self.assertIn("scripts/download_verified_release.py", deploy_job)
+        self.assertIn("--archive release-files/verified-site.zip", deploy_job)
+        self.assertIn("scripts/check_phone_pages.js site", deploy_job)
+        self.assertIn('--verify-url "$PAGE_URL"', deploy_job)
         self.assertIn("scripts/verify_publish_superset.py", deploy_job)
         self.assertIn("/tmp/phones-pages-baseline.json site/data/latest.json", deploy_job)
         self.assertNotIn("跳过超集校验", text)
@@ -1521,8 +1588,7 @@ function extractFunction(source, name) {
   return source.slice(start, i + 1);
 }
 const helpers = ["normalizeText", "atomicSources", "sourceCount", "isSingleSource",
-  "releaseYear", "rowMatchesDefaultRowType", "parseCustomOrder", "customOrderIndex",
-  "firstNumber", "compareRowsByLevel", "activeSortLevels", "sortRows"];
+  "parseCustomOrder", "customOrderIndex", "compareRowsByLevel", "activeSortLevels", "sortRows"];
 let harness = "";
 helpers.forEach(function (h) { harness += extractFunction(code, h) + "\n"; });
 const scfStart = code.indexOf("var SOURCE_COUNT_FIELD");
@@ -1537,6 +1603,9 @@ sandbox.activeSortLevels = function () {
   return lv;
 };
 vm.createContext(sandbox);
+sandbox.window = sandbox;
+vm.runInContext(fs.readFileSync("docs/phones/catalogue.js", "utf8"), sandbox);
+vm.runInContext(fs.readFileSync("docs/phones/phone-core.js", "utf8"), sandbox);
 vm.runInContext(harness, sandbox);
 const t = sandbox.globalThis.__t;
 const rows = [
@@ -1677,14 +1746,13 @@ class ValidationSemanticEquivalenceTests(unittest.TestCase):
 
 
 class PublishYearFilterTests(unittest.TestCase):
-    """guard_publish_rows 三年内发布准入（MIN_PUBLISH_YEAR=当前年-2，与前端对齐）。"""
 
     @classmethod
     def setUpClass(cls) -> None:
         cls.merge = load_script_module("merge_phones_pubyear", ROOT / "scripts" / "merge_phones.py")
 
     def test_old_models_are_dropped_from_publish_rows(self) -> None:
-        now = datetime.date.today().year
+        now = 2026
         min_year = now - 2
         rows = [
             {"型号": "老款", "上市时间": f"{min_year - 2}年10月", "品牌": "测试", "处理器": "骁龙8", "屏幕": "6.7英寸", "内存": "12GB", "存储": "256GB"},
@@ -1692,7 +1760,7 @@ class PublishYearFilterTests(unittest.TestCase):
             {"型号": "新款", "上市时间": f"{min_year}年01月", "品牌": "测试", "处理器": "骁龙8", "屏幕": "6.7英寸", "内存": "12GB", "存储": "256GB"},
             {"型号": "最新", "上市时间": f"{now}年08月", "品牌": "测试", "处理器": "骁龙8", "屏幕": "6.7英寸", "内存": "12GB", "存储": "256GB"},
         ]
-        guarded = self.merge.guard_publish_rows(rows)
+        guarded = self.merge.guard_publish_rows(rows, today=datetime.date(now, 12, 1))
         self.assertEqual([r["型号"] for r in guarded], ["新款", "最新"])
 
     def test_missing_year_is_kept(self) -> None:
@@ -1711,9 +1779,13 @@ class PublishYearFilterTests(unittest.TestCase):
 
     def test_min_publish_year_constant_matches_frontend(self) -> None:
         app = (ROOT / "docs/phones/app.js").read_text(encoding="utf-8")
-        expected = datetime.date.today().year - 2
-        self.assertEqual(self.merge.MIN_PUBLISH_YEAR, expected)
-        self.assertIn("getFullYear() - 2", app)
+        self.assertEqual(self.merge.MIN_PUBLISH_YEAR, self.merge.first_publish_month().year)
+        self.assertIn("PhoneCore.inWindow", app)
+        today = datetime.date(2026, 7, 1)
+        self.assertEqual(self.merge.first_publish_month(today), datetime.date(2023, 8, 1))
+        self.assertTrue(self.merge.before_publish_window({"上市时间": "2023年,7月31日"}, today))
+        self.assertFalse(self.merge.before_publish_window({"上市时间": "2023年，8月"}, today))
+        self.assertFalse(self.merge.before_publish_window({"上市时间": "2023年"}, today))
 
 
 
@@ -1726,7 +1798,7 @@ class BaselineYearFilterTests(unittest.TestCase):
         cls.verify = load_script_module("verify_publish_superset", ROOT / "scripts" / "verify_publish_superset.py")
 
     def test_old_baseline_rows_are_not_carried_forward(self) -> None:
-        min_year = datetime.date.today().year - 2
+        min_year = datetime.date.today().year - 3
         baseline = [
             {"型号": "老款A", "上市时间": f"{min_year - 3}年10月", "数据来源": "CNMO", "品牌": "测试", "手机ID": "1"},
             {"型号": "老款B", "上市时间": f"{min_year - 1}年06月", "数据来源": "CNMO", "品牌": "测试", "手机ID": "2"},
@@ -2330,9 +2402,9 @@ class TSeriesSignatureTests(unittest.TestCase):
             {"型号": "小米17T(12GB+512GB)", "品牌": "小米", "内存": "12GB", "存储": "512GB", "数据来源": "CNMO"},
         ]
         appended, matched = self.merge.append_unique_single_source(base, extra, "CNMO")
-        self.assertEqual(matched, 2)
-        self.assertEqual(appended, [])
-        self.assertIn("CNMO", base[0]["数据来源"])
+        self.assertEqual(matched, 0)
+        self.assertEqual({row["版本键"].split("|")[-1] for row in appended}, {"12+256", "12+512"})
+        self.assertNotIn("CNMO", base[0]["数据来源"])
 
 
 
@@ -2343,8 +2415,8 @@ class SpuGroupingTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.merge = load_script_module("merge_phones_spu", ROOT / "scripts" / "merge_phones.py")
 
-    def test_marketing_suffix_same_spu(self) -> None:
-        self.assertEqual(
+    def test_hardware_edition_distinct_gift_suffix_same_spu(self) -> None:
+        self.assertNotEqual(
             self.merge.model_key({"型号": "小米15 Ultra(双卫星版)", "内存": "", "存储": ""}),
             self.merge.model_key({"型号": "小米15 Ultra", "内存": "", "存储": ""}),
         )
@@ -2360,13 +2432,13 @@ class SpuGroupingTests(unittest.TestCase):
             self.merge.model_key({"型号": "X Phone", "内存": "", "存储": ""}),
         )
 
-    def test_fuzzy_append_matches_marketing_variant(self) -> None:
+    def test_satellite_edition_remains_separate(self) -> None:
         base = [{"型号": "小米15 Ultra", "品牌": "小米", "内存": "12GB", "存储": "512GB", "数据来源": "太平洋电脑网"}]
         extra = [{"型号": "小米15 Ultra(双卫星版)", "品牌": "小米", "内存": "12GB", "存储": "512GB", "数据来源": "CNMO"}]
         appended, matched = self.merge.append_unique_single_source(base, extra, "CNMO")
-        self.assertEqual(matched, 1)
-        self.assertEqual(appended, [])
-        self.assertIn("CNMO", base[0]["数据来源"])
+        self.assertEqual(matched, 0)
+        self.assertEqual(len(appended), 1)
+        self.assertNotIn("CNMO", base[0]["数据来源"])
 
 
 
@@ -2609,8 +2681,10 @@ class ModelLevelRowMergeTests(unittest.TestCase):
         # candidate 只有一行 S19 型号级（三源）
         cand = [dict(baseline[0]), dict(baseline[2])]
         merged, missing = self.preserve.preserve_baseline(baseline, cand)
-        ml = [r for r in merged if str(r.get("型号", "")) == "vivo S19"]
-        self.assertEqual(len(ml), 1)  # 两行型号级归并成一条
+        ml = [r for r in merged if r["型号"] == "vivo S19" and not r["版本键"]]
+        self.assertEqual(len(ml), 1)
+        self.assertEqual(ml[0]["手机ID"], "2001")
+        self.assertEqual({r["手机ID"] for r in merged if r["版本键"]}, {"1001", "3001"})
         # 变体行不受影响
         var = [r for r in merged if "8+256GB" in str(r.get("型号", ""))]
         self.assertEqual(len(var), 1)
@@ -2678,8 +2752,9 @@ class ModelLevelDedupeTests(unittest.TestCase):
         baseline = self._rows()
         cand = [dict(baseline[2])]  # 候选只有变体行（输入缺型号级）
         merged, missing = self.preserve.preserve_baseline(baseline, cand)
-        ml = [r for r in merged if str(r.get("型号", "")) == "vivo X90 Pro+"]
-        self.assertEqual(len(ml), 1)  # 两行型号级去重成一行（保留源数最全的）
+        ml = [r for r in merged if r["型号"] == "vivo X90 Pro+" and not r["版本键"]]
+        self.assertEqual(len(ml), 1)
+        self.assertEqual({r["手机ID"] for r in merged if r["版本键"]}, {"2001", "3001"})
         self.assertIn("中关村在线+太平洋电脑网+CNMO", str(ml[0].get("数据来源", "")))
         self.verify.verify_superset(baseline, merged)
 

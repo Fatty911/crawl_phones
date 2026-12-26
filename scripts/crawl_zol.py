@@ -17,6 +17,8 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from bs4 import BeautifulSoup
+from phone_priority import candidates
+from phone_market import PRICE_LABELS, market_fields
 
 # 字段标准化映射（与 merge_phones.py 保持一致）
 HEADER_MAP = {
@@ -24,7 +26,7 @@ HEADER_MAP = {
     '发布时间': '上市时间',
     '发布日期': '上市时间',
     '上市日期': '上市时间',
-    '电商报价': '价格',
+    **PRICE_LABELS,
     '售价': '价格',
     '手机名称': '型号',
     'name': '型号',
@@ -283,8 +285,7 @@ def crawl_list_page(session: requests.Session, page: int) -> List[Dict]:
         resp.encoding = 'gbk'
         
         if resp.status_code != 200:
-            logger.warning(f"请求失败: {url} (状态码: {resp.status_code})")
-            return []
+            raise RuntimeError(f"列表页请求失败: {url} (状态码: {resp.status_code})")
         
         soup = BeautifulSoup(resp.text, 'html.parser')
         links = soup.find_all('a', href=re.compile(r'/cell_phone/index\d+\.shtml'))
@@ -304,12 +305,13 @@ def crawl_list_page(session: requests.Session, page: int) -> List[Dict]:
                         'source': '中关村在线'
                     })
         
+        if not phones and (page == 1 or not re.search(r'没有找到|暂无产品|未找到相关|没有符合', soup.get_text())):
+            raise RuntimeError(f"列表页未识别到产品或末页标记: {page}")
         logger.info(f"找到 {len(phones)} 个手机")
         return phones
         
-    except Exception as e:
-        logger.error(f"爬取列表页异常: {e}")
-        return []
+    except requests.RequestException as e:
+        raise RuntimeError(f"爬取列表页异常: {page}") from e
 
 
 def crawl_detail_page(session: requests.Session, phone_id: str) -> Optional[Dict]:
@@ -353,6 +355,9 @@ def crawl_detail_page(session: requests.Session, phone_id: str) -> Optional[Dict
                     if key:
                         detail[key] = value
         
+        detail.update(market_fields(soup, "中关村在线"))
+        if not detail.get("价格") and detail.get("参考报价"):
+            detail["价格"] = detail["参考报价"]
         return detail
         
     except Exception as e:
@@ -473,7 +478,18 @@ def _scan_all_models(session: requests.Session) -> List[Dict]:
             if time.time() - scan_start >= MAX_TIME_PER_STEP:
                 logger.info(f"扫描达到时间限制 ({MAX_TIME_PER_STEP}秒)，停止扫描")
                 break
-        phones = crawl_list_page(session, page)
+        try:
+            phones = crawl_list_page(session, page)
+        except RuntimeError as exc:
+            progress['retry_list_page'] = page
+            save_progress()
+            if not all_phones:
+                raise
+            logger.warning(f"保留已扫描的 {len(all_phones)} 条，下一轮重查失败页 {page}: {exc}")
+            break
+        if progress.get('retry_list_page') == page:
+            progress.pop('retry_list_page')
+            save_progress()
         if not phones:
             break
         all_phones.extend(phones)
@@ -512,7 +528,7 @@ def step1_crawl_list_and_detail():
             logger.info(f"已按 ZOL 热门手机排行（{len(hot_ranks)} 个有序型号）重排；榜外保持扫描原序，前 5 名: "
                         f"{[p['name'] for p in all_phones[:5]]}")
 
-        new_phones = [p for p in all_phones if p['id'] not in existing_ids]
+        new_phones = candidates(all_phones, existing_ids, '中关村在线', MAX_PHONES_PER_RUN)
 
         logger.info(f"全量扫描完成：共 {len(all_phones)} 个型号，新增 {len(new_phones)} 个，已有 {len(all_phones) - len(new_phones)} 个")
 
@@ -576,7 +592,8 @@ def step1_crawl_list_and_detail():
                         json.dump(phone, f, ensure_ascii=False, indent=2)
 
                     phones_crawled += 1
-                    progress.setdefault('crawled_phones', []).append(phone_id)
+                    if phone_id not in progress.setdefault('crawled_phones', []):
+                        progress['crawled_phones'].append(phone_id)
                     # 实时持久化：每成功爬取一个立即保存进度
                     save_progress()
                     logger.info(f"✓ 保存: {phone.get('name', phone.get('型号', '未知'))} ({release_year}年) - 共{phones_crawled}个")

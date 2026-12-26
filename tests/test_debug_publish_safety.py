@@ -70,6 +70,9 @@ class PublishSupersetTests(unittest.TestCase):
                 "关联手机ID": "1397100|1624724",
             }
         ]
+        with self.assertRaisesRegex(ValueError, "缺少基线身份"):
+            self.verify.verify_superset(baseline, candidate)
+        candidate[0]["型号"] = "荣耀Magic3（8GB/128GB）"
         self.verify.verify_superset(baseline, candidate)
 
         with self.assertRaisesRegex(ValueError, "缺少基线身份"):

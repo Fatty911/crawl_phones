@@ -1,0 +1,73 @@
+"use strict";
+const fs = require("node:fs");
+const vm = require("node:vm");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+const {createHash} = require("node:crypto");
+const root = path.resolve(__dirname,"..");
+const site = path.join(root,"docs","phones");
+const read = file => fs.readFileSync(file,"utf8").replaceAll("\r\n","\n");
+const config = JSON.parse(read(path.join(site,"filter_conditions.json")));
+const lock = JSON.parse(read(path.join(root,"config","cars-core.lock.json")));
+const sandbox = vm.createContext({window:{}});
+for (const file of [path.join(root,"scripts","cars_data_core.py"), path.join(site,"catalogue.js")]) {
+  assert.equal(createHash("sha256").update(read(file)).digest("hex"),lock.sha256[path.basename(file)]);
+}
+for (const file of ["catalogue.js","phone-core.js"]) vm.runInContext(read(path.join(site,file)),sandbox);
+const core = sandbox.window.PhoneCore;
+const cases = JSON.parse(read(path.join(__dirname,"fixtures","phone_filters.json")));
+for (const sample of cases) {
+  const [row] = core.prepareRows([sample.row],config);
+  const state = {rangeFilters:{},featureFilters:{},columnFilters:{}};
+  for (const [id,[min,max]] of Object.entries(sample.range || {})) state.rangeFilters[id] = {min,max};
+  if (sample.feature) state.featureFilters[sample.feature] = true;
+  if (sample.field) {
+    const [key,operator,value] = sample.field;
+    state.columnFilters[key] = {operator,value};
+  }
+  assert.equal(core.matchesFilters(row,config,state),sample.match,JSON.stringify(sample));
+}
+const now = new Date("2026-12-31T16:00:00Z");
+for (const [上市时间,expected] of [["2024年,1月",false],["2024年2月",true],["2024年",true],["2023",false],["2027年1月2日",false],["2027-01-01",true],["12024",false],["",false]]) {
+  assert.equal(core.inWindow({上市时间},now),expected,上市时间);
+}
+const [one] = core.prepareRows([{型号:"甲（卫星通信版）",屏幕:"6.6英寸|120Hz|OLED|2160Hz PWM调光|3000尼特|1080×2400",销售状态:"已停售",价格:"￥3,999"}],config);
+assert.equal(core.number(one,"价格"),3999);
+assert.equal(one.屏幕刷新率,"120Hz");
+assert.equal(one.屏幕分辨率,"1080×2400");
+assert.equal(one.屏幕材质,"OLED");
+assert.equal(one.销售状态,"停售");
+assert.match(core.modelIdentity(one).name,/卫星通信版/);
+assert.equal(core.matchesFilters(one,config,{enumFilters:{panel:["LCD","OLED"],sale:["在售"]}}),false);
+assert.equal(core.matchesFilters(one,config,{enumFilters:{panel:["LCD","OLED"]}}),true);
+assert.equal(core.matchesField(one,"型号",{operator:"notContains",value:"卫星"}),false);
+assert.equal(core.matchesFilters({无线充电:"不支持无线充电"},config,{featureFilters:{wireless_charging:true}}),false);
+assert.equal(core.matchesFilters({参数:"支持NFC"},config,{featureFilters:{nfc:true}}),false);
+assert.equal(core.matchesFilters({内存:"LPDDR5X"},config,{rangeFilters:{memory:{min:4}}}),false);
+assert.equal(core.number({存储:"1TB"},"存储"),1024);
+assert.equal(core.number({存储:"256GB UFS 4.0 不支持容量扩展"},"存储"),256);
+assert.equal(core.number({存储:"最大支持2TB扩展"},"存储"),null);
+assert.notEqual(core.modelIdentity({型号:"甲(5G)"}).key,core.modelIdentity({型号:"甲(4G)"}).key);
+assert.notEqual(core.modelIdentity({型号:"甲 5G"}).key,core.modelIdentity({型号:"甲"}).key);
+assert.equal(core.number({电池:"5500mAh(额定值)|5800mAh(典型值)"},"电池"),5800);
+const source = {型号:"甲(12GB/256GB)",版本键:"a|12+256",电池:"5100mAh",无线充电:"不支持",字段证据:{电池:{状态:"冲突",值:{ZOL:"5100mAh",CNMO:"5200mAh"}}}};
+const observations = {schema:1,rows:{"a|12+256":{prices:[{date:"2026-10-11",price:2099},{date:"2026-08-10",price:2599}],oem:{url:"https://www.mi.com/p",fields:{电池:"5200mAh",无线充电:"50W"}}}}};
+const [checked,other] = core.prepareRows([source,{...source,版本键:"a|16+512"}],config,observations);
+assert.equal(checked.最新报价,2099);
+assert.equal(checked.无线充电,"不支持");
+assert.equal(core.evidence(checked)[0].values.length,3);
+assert.equal(checked.电池,"5200mAh");
+assert.equal(other.电池,"5100mAh");
+assert.equal(source.电池,"5100mAh");
+const [confirmed,wrong] = core.prepareRows([{...source,电池典型容量:"5100mAh",无线充电:"无线充电80W"},
+  {...source,型号:"甲(16GB/512GB)"}],config,observations);
+assert.equal(confirmed.无线充电,"50W");
+assert.equal(core.number(confirmed,"电池"),5200);
+assert.equal(wrong.最新报价,undefined);
+assert.equal(wrong.版本键,"");
+assert.equal(core.modelIdentity({型号:"手机甲(12+1T)"}).name,core.modelIdentity({型号:"手机甲(12GB/1TB)"}).name);
+const [suspect] = core.prepareRows([{型号:"甲(12+256GB)",内存:"16GB",价格:"4599",来源记录:[{price:4599}]}],config);
+assert.equal(suspect.价格,undefined);
+assert.equal(suspect.字段证据.待核报价.值.价格,"4599");
+assert.equal(core.sources(suspect)[0].price,"");
+assert.equal(core.sources({来源记录:[{url:"javascript:alert(0)"}]})[0].url,"");

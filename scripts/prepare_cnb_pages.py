@@ -1,5 +1,8 @@
 """Deploy the verified CNB archive without rebuilding or rewriting its payload."""
 import argparse
+import csv
+import hashlib
+from http.client import HTTPException
 import json
 from pathlib import Path, PurePosixPath
 import shutil
@@ -8,6 +11,14 @@ import time
 import urllib.parse
 import urllib.request
 import zipfile
+
+if __package__:
+    from .cars_data_core import stream_digest
+else:
+    import sys
+    if str(Path(__file__).resolve().parent) not in sys.path:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from cars_data_core import stream_digest
 
 
 def safe_path(value):
@@ -88,25 +99,65 @@ def prepare(archive, expected_manifest, site):
     print(f"verified CNB site: {len(members)} archive members, {len(references)} references")
 
 
+def phone_inventory(site):
+    site = Path(site)
+    manifest = json.loads((site / "data/manifest.json").read_bytes())
+    files = manifest["files"]
+    if files.get("latestJson") != "data/latest.json" or not isinstance(files.get("latestCsv"), str):
+        raise ValueError("missing phone data references")
+    rows = json.loads((site / files["latestJson"]).read_bytes())
+    if not isinstance(rows, list) or len(rows) < 10 or manifest.get("rowCount") != len(rows):
+        raise ValueError("phone rowCount mismatch")
+    for label, count in manifest.get("sourceCounts", {}).items():
+        actual = sum(label in str(row.get("数据来源", "")).split("+") or label == row.get("验证状态") for row in rows)
+        if actual != count:
+            raise ValueError(f"phone count mismatch for {label}: {actual} vs {count}")
+    with (site / safe_path(files["latestCsv"])).open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        if "型号" not in (reader.fieldnames or []) or sum(1 for _ in reader) != len(rows):
+            raise ValueError("CSV and JSON row counts differ")
+    assets = ["data/manifest.json", *file_references(files)]
+    assets.extend(name for name in ("app.js", "catalogue.js", "phone-core.js", "filter_conditions.json", "styles.css")
+                  if (site / name).is_file())
+    inventory = {}
+    for name in assets:
+        path = safe_path(name)
+        if str(path) != name or "?" in name or "#" in name:
+            raise ValueError("invalid data asset name")
+        with (site / path).open("rb") as handle:
+            digest, size = stream_digest(handle)
+        if not 0 < size <= 128 * 1024 * 1024:
+            raise ValueError(f"invalid asset size: {name}")
+        inventory[name] = digest, size
+    return inventory
+
+
 def verify(site, page_url, attempts=12, interval=10):
-    expected = (Path(site) / "data" / "manifest.json").read_bytes()
-    url = urllib.parse.urljoin(page_url.rstrip("/") + "/", "data/manifest.json")
+    inventory = phone_inventory(site)
+    base = page_url.rstrip("/") + "/"
     for attempt in range(1, attempts + 1):
-        separator = "&" if "?" in url else "?"
-        request = urllib.request.Request(
-            url + separator + urllib.parse.urlencode({"cnb_verify": time.time_ns()}),
-            headers={"User-Agent": "Mozilla/5.0 CNB-Pages-Verification",
-                     "Cache-Control": "no-cache", "Pragma": "no-cache"},
-        )
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                actual = response.read()
-            if actual == expected:
-                print("deployed manifest matches verified CNB payload byte-for-byte")
-                return
-            print(f"manifest mismatch on attempt {attempt}/{attempts}")
-        except Exception as exc:
-            print(f"manifest readback attempt {attempt}/{attempts}: {exc}")
+            for name, (expected, size) in inventory.items():
+                url = urllib.parse.urljoin(base, urllib.parse.quote(name))
+                request = urllib.request.Request(
+                    url + "?cnb_verify=" + str(time.time_ns()),
+                    headers={"User-Agent": "Mozilla/5.0 CNB-Pages-Verification",
+                             "Cache-Control": "no-cache", "Pragma": "no-cache"},
+                )
+                actual = hashlib.sha256()
+                remaining = size
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    while block := response.read(min(1024 * 1024, remaining + 1)):
+                        remaining -= len(block)
+                        if remaining < 0:
+                            break
+                        actual.update(block)
+                if remaining != 0 or actual.hexdigest() != expected:
+                    raise ValueError(f"stale or corrupted asset: {name}")
+            print(f"deployed manifest and {len(inventory)-1} assets match verified payload byte-for-byte")
+            return
+        except (OSError, ValueError, HTTPException, EOFError) as exc:
+            print(f"Pages readback attempt {attempt}/{attempts}: {exc}")
         if attempt < attempts:
             time.sleep(interval)
     raise ValueError("deployed manifest did not match verified CNB payload")
@@ -118,9 +169,10 @@ def main():
     parser.add_argument("--archive")
     parser.add_argument("--manifest")
     parser.add_argument("--verify-url")
+    parser.add_argument("--attempts", type=int, default=12)
     args = parser.parse_args()
     if args.verify_url:
-        verify(args.site, args.verify_url)
+        verify(args.site, args.verify_url, attempts=args.attempts)
     elif args.archive and args.manifest:
         prepare(args.archive, args.manifest, args.site)
     else:

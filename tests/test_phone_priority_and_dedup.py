@@ -735,7 +735,7 @@ class PhonePriorityAndDedupTests(unittest.TestCase):
         self.assertEqual(merge.model_storage_signature({"型号": "苹果iPhone 17 Pro Max", "内存": "LPDDR5X", "存储": "256GB|512GB|1TB"}), ())
         aggregate = {"型号": "荣耀Magic3", "内存": "8GB", "存储": "128GB|256GB"}
         self.assertEqual(merge.model_storage_signature(aggregate), ())
-        self.assertEqual(merge.model_storage_signatures(aggregate), {(8, 128), (8, 256)})
+        self.assertEqual(merge.model_storage_signatures(aggregate), set())
 
     def test_baseline_prefers_multisource_row_covering_single_primary_id(self):
         single = {"手机ID": "cnmo-1", "型号": "示例机(8GB+128GB)", "数据来源": "CNMO", "验证状态": "单源"}
@@ -752,7 +752,9 @@ class PhonePriorityAndDedupTests(unittest.TestCase):
         self.assertEqual([row["手机ID"] for row in merged], ["unique-1"])
         candidate = {"手机ID": "zol-2", "关联手机ID": "unique-1|zol-2", "型号": "独有机", "数据来源": "中关村在线+CNMO", "验证状态": "双源差异"}
         merged, restored = preserve.preserve_baseline([unique], [candidate])
-        self.assertEqual(merged, [candidate])
+        self.assertEqual(len(merged), 1)
+        self.assertEqual({k: merged[0][k] for k in candidate}, candidate)
+        self.assertFalse(merged[0]["沿用基线"])
         self.assertEqual(restored, [])
         preserve.verify_superset([unique], merged)
 

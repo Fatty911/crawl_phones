@@ -1,6 +1,7 @@
 (function () {
   "use strict";
 
+  var PhoneCore = window.PhoneCore;
   var HISTORY_PROVIDER = window.CARS_FILTER_HISTORY_PROVIDER || "worker";
   var HISTORY_API = window.CARS_FILTER_HISTORY_API || "/api/filter-history";
   var GITHUB_HISTORY = window.CARS_GITHUB_HISTORY || null;
@@ -23,7 +24,7 @@
       "指纹识别": "支持",
       "面部识别": "支持",
       "NFC": "支持",
-      "验证状态": "三源一致"
+      "验证状态": "示例"
     }
   ];
 
@@ -50,6 +51,8 @@
     rows: [],
     columns: [],
     visibleColumns: new Set(),
+    resultColumns: [],
+    enumFilters: {},
     columnFilters: {},
     rangeFilters: Object.assign({}, DEFAULT_RANGE_FILTERS),
     featureFilters: Object.assign({}, DEFAULT_FEATURE_FILTERS),
@@ -82,6 +85,9 @@
     visibleCount: document.getElementById("visibleCount"),
     totalCount: document.getElementById("totalCount"),
     columnCount: document.getElementById("columnCount"),
+    coverageCount: document.getElementById("coverageCount"),
+    conflictCount: document.getElementById("conflictCount"),
+    uncheckedCount: document.getElementById("uncheckedCount"),
     verifiedCount: document.getElementById("verifiedCount"),
     zolCount: document.getElementById("zolCount"),
     pconlineCount: document.getElementById("pconlineCount"),
@@ -91,6 +97,8 @@
     pageSize: document.getElementById("pageSize"),
     tableHead: document.getElementById("tableHead"),
     tableBody: document.getElementById("tableBody"),
+    tableStatus: document.getElementById("tableStatus"),
+    tableCounts: document.getElementById("tableCounts"),
     emptyState: document.getElementById("emptyState"),
     prevPage: document.getElementById("prevPage"),
     nextPage: document.getElementById("nextPage"),
@@ -102,6 +110,7 @@
     fieldSelect: document.getElementById("fieldSelect"),
     fieldOperator: document.getElementById("fieldOperator"),
     fieldValue: document.getElementById("fieldValue"),
+    fieldChoices: document.getElementById("fieldChoices"),
     applyFieldFilter: document.getElementById("applyFieldFilter"),
     activeFilters: document.getElementById("activeFilters"),
     showCoreColumns: document.getElementById("showCoreColumns"),
@@ -123,6 +132,13 @@
     tableRegion: document.getElementById("tableRegion"),
     centerBrandFilter: document.getElementById("centerBrandFilter"),
     centerSeriesFilter: document.getElementById("centerSeriesFilter"),
+    centerFilters: document.getElementById("centerFilters"),
+    coreConditionList: document.getElementById("coreConditionList"),
+    resultSummary: document.getElementById("resultSummary"),
+    versionCount: document.getElementById("versionCount"),
+    mobileRestoreDefaults: document.getElementById("mobileRestoreDefaults"),
+    mobileViewResults: document.getElementById("mobileViewResults"),
+    mobileResultCount: document.getElementById("mobileResultCount"),
     centerConditionList: document.getElementById("centerConditionList"),
     selectedTags: document.getElementById("selectedTags"),
     cardList: document.getElementById("cardList"),
@@ -173,9 +189,14 @@
     return result;
   }
 
-  function firstNumber(value) {
-    var match = String(value == null ? "" : value).match(/\d+(?:\.\d+)?/);
-    return match ? Number(match[0]) : null;
+  function cloneDefaultEnumFilters() {
+    var result = {};
+    (state.config.conditions || []).forEach(function (condition) {
+      if (condition.type === "enum" && condition.defaultEnabled && condition.defaultValues?.length) {
+        result[condition.id] = condition.defaultValues.slice();
+      }
+    });
+    return result;
   }
 
   function uniqueValues(rows, field) {
@@ -229,34 +250,18 @@
     return sourceCount(row) <= 1;
   }
 
-  function baseModelName(model) {
-    return String(model || "").replace(/[（(][^）)]*[）)]/g, "").trim();
-  }
-
-  function modelIdentity(row) {
-    var brand = String(row["品牌"] || row["brand"] || "").trim();
-    var model = String(row["型号"] || "").trim();
-    var base = baseModelName(model);
-    if (base) {
-      return { key: "model|" + brand + "|" + base, name: base };
-    }
-    return {
-      key: "model|" + brand + "|" + model,
-      name: model || "未命名型号"
-    };
-  }
-
   function groupRowsByModel(rows) {
     var groups = [];
     var groupMap = new Map();
     rows.forEach(function (row) {
-      var identity = modelIdentity(row);
+      var identity = PhoneCore.modelIdentity(row);
       var group = groupMap.get(identity.key);
       if (!group) {
         group = {
           key: identity.key,
           name: identity.name,
           rows: [],
+          versions: new Map(),
           representative: row,
           price: null,
           order: groups.length
@@ -265,6 +270,11 @@
         groups.push(group);
       }
       group.rows.push(row);
+      var key = row["版本键"];
+      if (key) {
+        if (!group.versions.has(key)) { group.versions.set(key, []); }
+        group.versions.get(key).push(row);
+      }
     });
 
     var levels = activeSortLevels();
@@ -311,6 +321,7 @@
   }
 
   function shouldHideColumn(column, rows) {
+    if (PhoneCore.internal(column)) { return true; }
     var hidden = state.config.hiddenByDefault || [];
     var dropUniform = state.config.dropIfUniformPositive || [];
     if (hidden.indexOf(column) !== -1) {
@@ -357,6 +368,7 @@
       var next = Object.assign({}, row);
       Object.keys(row).forEach(function (column) {
         var value = row[column];
+        if (PhoneCore.internal(column) || (value && typeof value === "object")) { return; }
         var valueMatch = VALUE_COLUMN_PATTERN.exec(column);
         if (valueMatch) {
           var parent = valueMatch[1].trim();
@@ -367,7 +379,10 @@
         }
         var standard = aliasMap[column];
         if (standard && standard !== column) {
-          next[standard] = appendUniqueValue(next[standard], value);
+          var readings = [next[standard], value].filter(function (item) {
+            return item != null && String(item).trim() && String(item).trim() !== "-";
+          });
+          next[standard] = Array.from(new Set(readings)).join("|");
           delete next[column];
         }
       });
@@ -386,7 +401,7 @@
     });
     rows.forEach(function (row) {
       Object.keys(row).forEach(function (column) {
-        if (shouldHideColumn(column, rows) || seen.has(column)) {
+        if (seen.has(column) || (row[column] && typeof row[column] === "object") || shouldHideColumn(column, rows)) {
           return;
         }
         seen.add(column);
@@ -396,61 +411,10 @@
     return columns;
   }
 
-  function conditionMatches(row, condition) {
-    if (condition.type === "range") {
-      var filter = state.rangeFilters[condition.id] || {};
-      var rowValue = firstNumber(row[condition.field]);
-      if (rowValue != null && /tb/i.test(String(row[condition.field] || "")) && (condition.field === "存储" || condition.field === "内存")) {
-        rowValue *= 1024;
-      }
-      if (rowValue == null) {
-        return false;
-      }
-      if (filter.min !== "" && filter.min != null && rowValue < Number(filter.min)) {
-        return false;
-      }
-      if (filter.max !== "" && filter.max != null && rowValue > Number(filter.max)) {
-        return false;
-      }
-      return true;
-    }
-
-    if (condition.type === "feature") {
-      if (!state.featureFilters[condition.id]) {
-        return true;
-      }
-      var fields = condition.fields || [];
-      var keywords = condition.keywords || [];
-      return Object.keys(row).some(function (key) {
-        var val = row[key];
-        if (!hasPositiveValue(val)) {
-          return false;
-        }
-        var exactFieldHit = fields.indexOf(key) !== -1;
-        var keyHit = fields.some(function (field) { return key.indexOf(field) !== -1 || field.indexOf(key) !== -1; });
-        var valHit = keywords.some(function (keyword) { return String(val).indexOf(keyword) !== -1; });
-        var explicitSupport = ["支持", "是", "有", "●", "√", "true"].indexOf(String(val).trim().toLowerCase()) !== -1;
-        return condition.requireKeyword ? (valHit || (exactFieldHit && explicitSupport)) : (keyHit || valHit);
-      });
-    }
-
-    return true;
-  }
-
-  function releaseYear(row) {
-    var fields = ["上市时间", "国内发布时间", "发布时间", "发布日期", "上市日期"];
-    for (var i = 0; i < fields.length; i += 1) {
-      var match = String(row[fields[i]] || "").match(/(^|[^\d])((?:19|20)\d{2})(?!\d)/);
-      if (match) {
-        return Number(match[2]);
-      }
-    }
-    return null;
-  }
-
-  function rowMatchesDefaultRowType(row) {
-    var year = releaseYear(row);
-    return year !== null && year >= (new Date().getFullYear() - 2);  // 三年内（2024+）
+  function conditionFilter(condition) {
+    if (condition.type === "range") { return state.rangeFilters[condition.id]; }
+    if (condition.type === "enum") { return state.enumFilters[condition.id]; }
+    return state.featureFilters[condition.id];
   }
 
   function parseCustomOrder(text) {
@@ -484,8 +448,8 @@
         result = String(av || "").localeCompare(String(bv || ""), "zh-Hans", { numeric: true });
       }
     } else {
-      var an = firstNumber(av);
-      var bn = firstNumber(bv);
+      var an = PhoneCore.number(a, level.field);
+      var bn = PhoneCore.number(b, level.field);
       result = an !== null && bn !== null ? an - bn : String(av || "").localeCompare(String(bv || ""), "zh-Hans", { numeric: true });
     }
     return level.dir === "desc" ? -result : result;
@@ -534,7 +498,7 @@
   }
 
   function validPrice(row, field) {
-    var value = firstNumber(row[field]);
+    var value = PhoneCore.number(row, field);
     return value !== null && Number.isFinite(value) && value > 0 ? value : null;
   }
 
@@ -545,6 +509,7 @@
       series: state.series,
       columnFilters: state.columnFilters,
       rangeFilters: state.rangeFilters,
+      enumFilters: state.enumFilters,
       featureFilters: state.featureFilters,
       sortField: state.sortField,
       sortDir: state.sortDir,
@@ -562,7 +527,7 @@
   }
 
   function getFilteredRows() {
-    var rows = state.rows.filter(rowMatchesDefaultRowType);
+    var rows = state.rows.filter(function (row) { return PhoneCore.inWindow(row); });
 
     var search = normalizeText(state.search);
 
@@ -573,52 +538,18 @@
       rows = rows.filter(function (row) { return (row["品牌"] || row["brand"]) === state.brand; });
     }
     if (state.series) {
-      rows = rows.filter(function (row) { return baseModelName(row["型号"]) === state.series; });
+      rows = rows.filter(function (row) { return PhoneCore.modelIdentity(row).name === state.series; });
     }
     if (search) {
       rows = rows.filter(function (row) {
         return Object.keys(row).some(function (key) {
+          if (PhoneCore.internal(key) || typeof row[key] === "object" || /^https?:\/\//i.test(row[key])) { return false; }
           return normalizeText(row[key]).indexOf(search) !== -1 || normalizeText(key).indexOf(search) !== -1;
         });
       });
     }
 
-    (state.config.conditions || []).forEach(function (condition) {
-      var activeRange = state.rangeFilters[condition.id];
-      var activeFeature = state.featureFilters[condition.id];
-      if (condition.type === "range" && !activeRange) {
-        return;
-      }
-      if (condition.type === "feature" && !activeFeature) {
-        return;
-      }
-      rows = rows.filter(function (row) { return conditionMatches(row, condition); });
-    });
-
-    Object.keys(state.columnFilters).forEach(function (column) {
-      var filter = state.columnFilters[column];
-      if (!filter || filter.value === "") {
-        return;
-      }
-      rows = rows.filter(function (row) {
-        var text = normalizeText(row[column]);
-        var value = normalizeText(filter.value);
-        var number = firstNumber(row[column]);
-        if (filter.operator === "contains") {
-          return text.indexOf(value) !== -1;
-        }
-        if (number == null) {
-          return false;
-        }
-        if (filter.operator === "gte") {
-          return number >= Number(filter.value);
-        }
-        if (filter.operator === "lte") {
-          return number <= Number(filter.value);
-        }
-        return filter.operator === "equals" ? text === value : text.indexOf(value) !== -1;
-      });
-    });
+    rows = rows.filter(function (row) { return PhoneCore.matchesFilters(row, state.config, state); });
 
     return sortRows(rows);
   }
@@ -639,7 +570,7 @@
 
   function uniqueBaseModels(rows) {
     return Array.from(new Set(rows.map(function (row) {
-      return baseModelName(row["型号"]);
+      return PhoneCore.modelIdentity(row).name;
     }).filter(Boolean))).sort(function (a, b) {
       return a.localeCompare(b, "zh-Hans", { numeric: true });
     });
@@ -647,7 +578,7 @@
 
   function renderFilters() {
     if (els.brandFilter && els.seriesFilter) {
-      renderOptions(els.brandFilter, uniqueValues(state.rows.map(function(r){ return r["品牌"] || r["brand"] || ""; }), "品牌"), "品牌");
+      renderOptions(els.brandFilter, uniqueValues(state.rows, "品牌"), "品牌");
       renderOptions(els.seriesFilter, uniqueBaseModels(state.brand ? state.rows.filter(function (row) {
         return (row["品牌"] || row["brand"]) === state.brand;
       }) : state.rows), "型号系列");
@@ -655,12 +586,34 @@
       els.seriesFilter.value = state.series;
     }
 
+    var selected = els.fieldSelect.value;
     els.fieldSelect.textContent = "";
     state.columns.forEach(function (column) {
       var option = document.createElement("option");
       option.value = column;
       option.textContent = column;
       els.fieldSelect.appendChild(option);
+    });
+    if (state.columns.includes(selected)) { els.fieldSelect.value = selected; }
+    renderFieldChoices();
+  }
+
+  function renderFieldChoices() {
+    var multiple = els.fieldOperator.value === "in";
+    els.fieldChoices.hidden = !multiple;
+    els.fieldValue.hidden = multiple;
+    els.fieldValue.placeholder = { contains: "包含关键字", notContains: "排除关键字", gte: "最小值", lte: "最大值", equals: "精确值" }[els.fieldOperator.value] || "";
+    if (!multiple) { return; }
+    var field = els.fieldSelect.value;
+    var filter = state.columnFilters[field];
+    var selected = filter?.operator === "in" ? filter.value : [];
+    els.fieldChoices.textContent = "";
+    PhoneCore.choices(state.rows, field).forEach(function (value) {
+      var option = document.createElement("option");
+      option.value = value;
+      option.textContent = value;
+      option.selected = selected.includes(value);
+      els.fieldChoices.appendChild(option);
     });
   }
 
@@ -735,8 +688,43 @@
     return state.sortDir === "asc" ? "↑" : "↓";
   }
 
+  function filteredColumns() {
+    var fields = new Set(Object.keys(state.columnFilters).filter(function (field) {
+      return state.columnFilters[field]?.value?.length;
+    }));
+    (state.config.conditions || []).forEach(function (condition) {
+      if (conditionFilter(condition)) {
+        (condition.fields || [condition.field]).forEach(function (field) { fields.add(field); });
+        if (condition.field === "价格") { fields.add("最新报价"); fields.add("报价日期"); }
+      }
+    });
+    return state.columns.filter(function (field) { return fields.has(field); });
+  }
+
+  function updateColumns(rows) {
+    var active = filteredColumns();
+    var selected = new Set([...active, ...state.visibleColumns]);
+    var fields = Array.from(new Set(["型号", "品牌", ...active, ...state.columns])).filter(function (field) {
+      return selected.has(field) && state.columns.includes(field);
+    });
+    var displayed = CarsCore.populatedFields(fields, rows, function (row, field) {
+      return !/^(?:[-—–]+|暂无数据|未披露|不详|待公布|undefined|null|nan)?$/i.test(String(row[field] ?? "").trim());
+    }, { keepWhenEmpty: true });
+    if (!displayed.length && state.columns.includes("型号")) { displayed = ["型号"]; }
+    var changed = JSON.stringify(displayed) !== JSON.stringify(state.resultColumns);
+    state.resultColumns = displayed;
+    els.columnCount.textContent = String(displayed.length);
+    els.columnCount.title = "筛选字段自动显示，当前结果中 " + Math.max(0, fields.length - displayed.length) + " 列无数据";
+    if (changed) { renderTableHead(); }
+    return active;
+  }
+
   function renderTableHead() {
-    var visibleColumns = state.columns.filter(function (column) { return state.visibleColumns.has(column); });
+    var visibleColumns = state.resultColumns;
+    var focused = document.activeElement;
+    var editing = focused?.classList.contains("filter-input");
+    var position = editing ? focused.selectionStart : null;
+    var nextFocus;
     els.tableHead.textContent = "";
 
     var titleRow = document.createElement("tr");
@@ -764,17 +752,25 @@
       var input = document.createElement("input");
       input.className = "filter-input";
       input.dataset.column = column;
-      input.value = state.columnFilters[column] ? state.columnFilters[column].value : "";
-      input.placeholder = "输入或点侧栏筛选";
+      input.setAttribute("aria-label", column + "包含关键字");
+      var filter = state.columnFilters[column];
+      input.value = filter?.operator === "contains" ? filter.value : "";
+      input.placeholder = filter && !input.value ? filterLabel(column, filter) : "输入或点侧栏筛选";
+      if (editing && focused.dataset.column === column) { nextFocus = input; }
       th.appendChild(input);
       filterRow.appendChild(th);
     });
     els.tableHead.appendChild(titleRow);
     els.tableHead.appendChild(filterRow);
+    if (nextFocus) {
+      nextFocus.focus({ preventScroll: true });
+      nextFocus.setSelectionRange(position, position);
+    }
   }
 
   function renderTableBody(rows) {
-    var visibleColumns = state.columns.filter(function (column) { return state.visibleColumns.has(column); });
+    var visibleColumns = state.resultColumns;
+    clearCellSelection();
     var start = (state.page - 1) * state.pageSize;
     var pageRows = rows.slice(start, start + state.pageSize);
     els.tableBody.textContent = "";
@@ -783,11 +779,86 @@
       visibleColumns.forEach(function (column) {
         var td = document.createElement("td");
         td.textContent = row[column] == null || row[column] === "" ? "-" : row[column];
+        td.dataset.copyValue = td.textContent;
+        if (column === "型号") { appendEvidence(td, row); }
         tr.appendChild(td);
       });
       els.tableBody.appendChild(tr);
     });
     els.emptyState.hidden = rows.length !== 0;
+  }
+
+  var clearCellSelection = function () {};
+
+  function bindCellSelection() {
+    var body = els.tableBody;
+    var start, end, rectangle;
+    var hint = "拖选单元格后按 Ctrl / ⌘ + C 复制，Esc 取消";
+    function cell(target) {
+      var td = target.closest?.("td");
+      return td?.parentNode.parentNode === body ? td : null;
+    }
+    function paint(on) {
+      if (!rectangle) { return; }
+      for (var r = rectangle.top; r <= rectangle.bottom; r++) {
+        for (var c = rectangle.left; c <= rectangle.right; c++) {
+          body.rows[r].cells[c].classList.toggle("cell-selected", on);
+        }
+      }
+    }
+    function finish() {
+      start = null;
+      body.classList.remove("selecting-cells");
+    }
+    clearCellSelection = function () {
+      finish();
+      paint(false);
+      rectangle = end = null;
+      els.tableStatus.textContent = hint;
+    };
+    document.addEventListener("mousedown", function (event) {
+      clearCellSelection();
+      if (event.button !== 0 || event.target.closest?.("a,button,input,textarea,select,details,[contenteditable]")) { return; }
+      start = cell(event.target);
+    });
+    document.addEventListener("mousemove", function (event) {
+      if (!start) { return; }
+      if (!(event.buttons & 1)) { finish(); return; }
+      var hit = cell(event.target);
+      if (!hit || hit === end || (!rectangle && hit === start)) { return; }
+      event.preventDefault();
+      window.getSelection()?.removeAllRanges();
+      body.classList.add("selecting-cells");
+      paint(false);
+      end = hit;
+      var a = start.parentNode.sectionRowIndex, b = end.parentNode.sectionRowIndex;
+      rectangle = {
+        top: Math.min(a, b), bottom: Math.max(a, b),
+        left: Math.min(start.cellIndex, end.cellIndex), right: Math.max(start.cellIndex, end.cellIndex)
+      };
+      paint(true);
+      els.tableStatus.textContent = "已选 " + (rectangle.bottom - rectangle.top + 1) + " 行 × " +
+        (rectangle.right - rectangle.left + 1) + " 列，Ctrl / ⌘ + C 复制，Esc 取消";
+    });
+    document.addEventListener("mouseup", finish);
+    window.addEventListener("blur", finish);
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" || event.key === "Tab") { clearCellSelection(); }
+    });
+    document.addEventListener("copy", function (event) {
+      if (!rectangle || !event.clipboardData || event.defaultPrevented || !window.getSelection()?.isCollapsed ||
+          document.activeElement?.matches("input,textarea,[contenteditable]")) { return; }
+      var lines = [];
+      for (var r = rectangle.top; r <= rectangle.bottom; r++) {
+        var fields = [];
+        for (var c = rectangle.left; c <= rectangle.right; c++) {
+          fields.push(body.rows[r].cells[c].dataset.copyValue.replace(/[\t\n\r]+/g, " "));
+        }
+        lines.push(fields.join("\t"));
+      }
+      event.clipboardData.setData("text/plain", lines.join("\r\n"));
+      event.preventDefault();
+    });
   }
 
   function renderColumnList() {
@@ -818,7 +889,7 @@
     if (filter.operator === "contains") {
       return column + ": " + filter.value;
     }
-    var symbol = filter.operator === "gte" ? "≥" : (filter.operator === "lte" ? "≤" : "=");
+    var symbol = { gte: "≥", lte: "≤", equals: "=", notContains: "不包含", in: "任一" }[filter.operator];
     return column + " " + symbol + " " + filter.value;
   }
 
@@ -891,13 +962,32 @@
     els.tableMode.className = center ? "segment" : "segment active";
   }
 
+  function resetGroup(scope, restore) {
+    var core = new Set((state.config.centerConditionGroups || []).filter(function (group) {
+      return group.core;
+    }).flatMap(function (group) { return group.conditionIds; }));
+    var defaults = [cloneDefaultRangeFilters(), cloneDefaultFeatureFilters(), cloneDefaultEnumFilters()];
+    [state.rangeFilters, state.featureFilters, state.enumFilters].forEach(function (current, index) {
+      var initial = defaults[index];
+      new Set([...Object.keys(current), ...Object.keys(initial)]).forEach(function (id) {
+        if (core.has(id) !== (scope === "core")) { return; }
+        if (restore && initial[id]) { current[id] = initial[id]; }
+        else { delete current[id]; }
+      });
+    });
+    if (scope === "common") { state.columnFilters = {}; }
+    state.page = 1;
+    renderEverything();
+  }
+
   function renderCenterFilters() {
     if (els.centerBrandFilter && els.centerSeriesFilter) {
-      renderOptions(els.centerBrandFilter, uniqueValues(state.rows.map(function(r){ return r["品牌"] || r["brand"] || ""; }), "品牌"), "品牌");
+      renderOptions(els.centerBrandFilter, uniqueValues(state.rows, "品牌"), "品牌");
       renderOptions(els.centerSeriesFilter, uniqueBaseModels(state.brand ? state.rows.filter(function (row) { return (row["品牌"] || row["brand"]) === state.brand; }) : state.rows), "型号系列");
       els.centerBrandFilter.value = state.brand;
       els.centerSeriesFilter.value = state.series;
     }
+    els.coreConditionList.textContent = "";
     els.centerConditionList.textContent = "";
     var conditions = state.config.conditions || [];
     var groups = state.config.centerConditionGroups || [{ label: "核心条件", conditionIds: conditions.map(function (condition) { return condition.id; }) }];
@@ -915,11 +1005,49 @@
         options.appendChild(buildCenterConditionItem(condition));
       });
       wrapper.appendChild(options);
-      els.centerConditionList.appendChild(wrapper);
+      (group.core ? els.coreConditionList : els.centerConditionList).appendChild(wrapper);
     });
   }
 
+  function buildEnumFilter(condition) {
+    var wrapper = document.createElement("details");
+    wrapper.className = "enum-filter";
+    var summary = document.createElement("summary");
+    summary.textContent = conditionTagLabel(condition);
+    wrapper.appendChild(summary);
+    var items = document.createElement("div");
+    var options = condition.options || PhoneCore.choices(state.rows, condition.field);
+    if (options.length > 12) {
+      var search = document.createElement("input");
+      search.type = "search";
+      search.placeholder = "查找" + condition.label;
+      search.setAttribute("aria-label", search.placeholder);
+      search.addEventListener("input", function () {
+        Array.from(items.children).forEach(function (label) {
+          label.hidden = !normalizeText(label.textContent).includes(normalizeText(search.value));
+        });
+      });
+      wrapper.appendChild(search);
+    }
+    items.className = "enum-items";
+    options.forEach(function (value) {
+      var label = document.createElement("label");
+      var checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.value = value;
+      checkbox.dataset.conditionId = condition.id;
+      checkbox.checked = (state.enumFilters[condition.id] || []).includes(value);
+      label.appendChild(checkbox);
+      label.appendChild(document.createTextNode(value));
+      items.appendChild(label);
+    });
+    if (!options.length) { items.textContent = "暂无可选数据"; }
+    wrapper.appendChild(items);
+    return wrapper;
+  }
+
   function buildCenterConditionItem(condition) {
+    if (condition.type === "enum") { return buildEnumFilter(condition); }
     var wrapper = document.createElement("div");
     wrapper.className = "center-condition-item";
     var label = document.createElement("label");
@@ -938,6 +1066,8 @@
         rangeInput.type = "number";
         rangeInput.inputMode = "decimal";
         rangeInput.placeholder = side === "min" ? "最小" : "最大";
+        rangeInput.setAttribute("aria-label", condition.label + rangeInput.placeholder + "值");
+        rangeInput.step = "any";
         rangeInput.dataset.conditionId = condition.id;
         rangeInput.dataset.side = side;
         var active = state.rangeFilters[condition.id] || {};
@@ -951,6 +1081,10 @@
   }
 
   function conditionTagLabel(condition) {
+    if (condition.type === "enum") {
+      var values = state.enumFilters[condition.id] || [];
+      return condition.label + (values.length ? " · " + values.join(" / ") : " · 不限");
+    }
     if (condition.type !== "range") {
       return condition.label;
     }
@@ -974,33 +1108,87 @@
       els.selectedTags.appendChild(tag);
     });
     (state.config.conditions || []).forEach(function (condition) {
-      if (state.featureFilters[condition.id] || state.rangeFilters[condition.id]) {
+      if (conditionFilter(condition)) {
         var tag = document.createElement("span");
         tag.textContent = conditionTagLabel(condition);
+        var remove = document.createElement("button");
+        remove.type = "button";
+        remove.dataset.conditionId = condition.id;
+        remove.setAttribute("aria-label", "取消" + condition.label);
+        remove.textContent = "×";
+        tag.appendChild(remove);
         els.selectedTags.appendChild(tag);
       }
     });
+  }
+
+  function appendEvidence(container, row) {
+    var notes = PhoneCore.evidence(row);
+    var sources = PhoneCore.sources(row);
+    if (!notes.length && !sources.length && !row["数据来源"]) { return; }
+    var details = document.createElement("details");
+    details.className = "source-details";
+    var summary = document.createElement("summary");
+    var conflicts = notes.filter(function (note) { return ["冲突", "待核"].includes(note.status); }).length;
+    if (conflicts) { summary.className = "needs-check"; }
+    summary.textContent = "来源与报价" + (conflicts ? " · " + conflicts + " 项待核" : "");
+    details.appendChild(summary);
+    if (row["数据来源"]) {
+      var coverage = document.createElement("p");
+      coverage.textContent = row["数据来源"];
+      details.appendChild(coverage);
+    }
+    sources.forEach(function (item) {
+      var line = document.createElement("p");
+      var label = document.createElement(item.url ? "a" : "span");
+      if (item.url) {
+        label.href = item.url;
+        label.target = "_blank";
+        label.rel = "noopener noreferrer";
+      }
+      label.textContent = item.source || "来源";
+      line.appendChild(label);
+      if (item.price) { line.appendChild(document.createTextNode(" · " + item.price + " 元")); }
+      if (item.date) { line.appendChild(document.createTextNode(" · " + item.date)); }
+      details.appendChild(line);
+    });
+    notes.forEach(function (note) {
+      var line = document.createElement("p");
+      var label = document.createElement("strong");
+      label.textContent = note.field + " · " + note.status;
+      if (["冲突", "待核"].includes(note.status)) { label.className = "needs-check"; }
+      line.appendChild(label);
+      note.values.forEach(function (entry) {
+        var text = document.createElement("span");
+        text.textContent = (entry.source || "来源未注明") + " " + entry.value;
+        line.appendChild(text);
+      });
+      details.appendChild(line);
+    });
+    container.appendChild(details);
   }
 
   function appendCardMeta(container, row, fields) {
     fields.forEach(function (field) {
       if (row[field] && row[field] !== "-") {
         var chip = document.createElement("span");
-        chip.textContent = field + ": " + row[field];
+        chip.textContent = field + " " + row[field];
+        chip.title = chip.textContent;
         container.appendChild(chip);
       }
     });
-    var vs = row["验证状态"] || "";
+    var vs = row["版本核对"] || row["验证状态"] || "";
     if (vs && vs !== "单源") {
       var badge = document.createElement("span");
-      badge.className = "verified-badge multi-source";
+      badge.className = "verified-badge" + (/一致$/.test(vs) ? "" : " needs-check");
       badge.textContent = vs;
       container.appendChild(badge);
     }
   }
 
-  function renderCards(groups) {
+  function renderCards(groups, active) {
     els.cardList.textContent = "";
+    if (!groups.length) { els.cardList.textContent = "没有匹配的手机，请调整筛选条件。"; }
     groups.slice(0, state.cardLimit).forEach(function (group, index) {
       var card = document.createElement("article");
       card.className = "series-card";
@@ -1014,22 +1202,16 @@
       toggle.setAttribute("aria-controls", detailId);
       var title = document.createElement("h3");
       title.textContent = group.name;
-      // 型号级行（型号 == SPU 名）并入卡片头展示（聚合/跨源验证信息），
-      // 展开列表只显示 SKU 行（带配置后缀的变体）——型号级行不重复出现。
-      var modelRow = null;
-      var skuRows = group.rows.filter(function (r) { return String(r["型号"] || "") !== group.name; });
-      if (skuRows.length === 0) {
-        skuRows = group.rows.slice(); // 无 SKU 变体——型号级行作为唯一版本
-      } else {
-        modelRow = group.rows.find(function (r) { return String(r["型号"] || "") === group.name; }) || null;
-      }
+      var modelRows = group.rows.filter(function (row) { return !row["版本键"] && !row["版本核对"]; });
+      var disputed = group.rows.filter(function (row) { return row["版本核对"]; });
       var count = document.createElement("small");
       count.className = "series-match-count";
-      count.textContent = (skuRows.length || 1) + " 个版本符合条件";
+      count.textContent = group.versions.size ? group.versions.size + " 个版本符合条件" : modelRows.length ? "仅型号资料" : "";
+      if (disputed.length) count.textContent += " · " + disputed.length + " 条版本冲突";
       var indicator = document.createElement("span");
       indicator.className = "series-expand-indicator";
       indicator.setAttribute("aria-hidden", "true");
-      indicator.textContent = expanded ? "收起" : "查看型号";
+      indicator.textContent = expanded ? "收起" : "查看详情";
       toggle.appendChild(title);
       toggle.appendChild(count);
       toggle.appendChild(indicator);
@@ -1037,27 +1219,30 @@
 
       var meta = document.createElement("div");
       meta.className = "card-meta";
-      var metaRow = modelRow || group.representative;
-      var metaFields = modelRow
-        ? ["上市时间", "处理器", "电池"]
-        : ["品牌", "价格", "处理器", "电池"];
-      appendCardMeta(meta, metaRow, metaFields);
+      var metaRow = modelRows[0] || group.rows.find(function (row) { return !row["版本核对"]; }) || group.representative;
+      var fields = Array.from(new Set(["最新报价", "报价日期", "价格", "电商最低报价", ...active, "处理器", "电池"]));
+      appendCardMeta(meta, metaRow, fields);
       card.appendChild(meta);
 
       if (expanded) {
         var details = document.createElement("div");
         details.className = "series-model-list";
         details.id = detailId;
-        skuRows.forEach(function (row) {
+        var versions = Array.from(group.versions.values());
+        if (modelRows.length) { versions.push(modelRows); }
+        disputed.forEach(function (row) { versions.push([row]); });
+        versions.forEach(function (records) {
+          var row = records[0];
           var model = document.createElement("div");
           model.className = "series-model-row";
           var modelTitle = document.createElement("h4");
-          modelTitle.textContent = row["型号"] || "未命名型号";
+          modelTitle.textContent = row["版本键"] || row["版本核对"] ? row["型号"] : "型号资料";
           var modelMeta = document.createElement("div");
           modelMeta.className = "card-meta";
-          appendCardMeta(modelMeta, row, ["上市时间", "价格", "处理器", "电池"]);
+          appendCardMeta(modelMeta, row, Array.from(new Set(["内存", "存储", "首发价", "上市时间", ...fields])));
           model.appendChild(modelTitle);
           model.appendChild(modelMeta);
+          records.forEach(function (record) { appendEvidence(model, record); });
           details.appendChild(model);
         });
         card.appendChild(details);
@@ -1092,6 +1277,20 @@
     });
   }
 
+  function renderDatasetCounts() {
+    els.totalCount.textContent = String(state.rows.length);
+    els.coverageCount.textContent = String(state.rows.filter(function (row) { return sourceCount(row) >= 2; }).length);
+    function countStatuses(statuses) {
+      return String(state.rows.filter(function (row) { return statuses.includes(row["验证状态"]); }).length);
+    }
+    els.verifiedCount.textContent = countStatuses(["双源一致", "三源一致"]);
+    els.conflictCount.textContent = countStatuses(["双源差异", "三源差异"]);
+    els.uncheckedCount.textContent = countStatuses(["多源未校验"]);
+    els.zolCount.textContent = String(state.rows.filter(function (row) { return rowHasSource(row, "中关村在线"); }).length);
+    els.pconlineCount.textContent = String(state.rows.filter(function (row) { return rowHasSource(row, "太平洋电脑网"); }).length);
+    els.cnmoCount.textContent = String(state.rows.filter(function (row) { return rowHasSource(row, "CNMO"); }).length);
+  }
+
   function renderResultsOnly() {
     syncSeriesViewState();
     var filtered = getFilteredRows();
@@ -1101,24 +1300,19 @@
       state.page = pageCount;
     }
     els.visibleCount.textContent = String(filtered.length);
-    els.totalCount.textContent = String(state.rows.length);
-    els.columnCount.textContent = String(state.visibleColumns.size);
-    var multiSourceCount = state.rows.filter(function (row) { return row["验证状态"] && row["验证状态"] !== "单源"; }).length;
-    var singleCount = state.rows.filter(function (row) { return row["验证状态"] === "单源"; }).length;
-    els.verifiedCount.textContent = String(multiSourceCount);
-    els.verifiedCount.title = "多源核验: " + multiSourceCount + " | 单源: " + singleCount;
-    els.zolCount.textContent = String(state.rows.filter(function (row) { return rowHasSource(row, "中关村在线"); }).length);
-    els.pconlineCount.textContent = String(state.rows.filter(function (row) { return rowHasSource(row, "太平洋电脑网"); }).length);
-    els.cnmoCount.textContent = String(state.rows.filter(function (row) { return rowHasSource(row, "CNMO"); }).length);
+    var active = updateColumns(filtered);
     els.pageInfo.textContent = "第 " + state.page + " / " + pageCount + " 页";
     els.pageJump.max = String(pageCount);
     els.pageJump.value = String(state.page);
     els.prevPage.disabled = state.page <= 1;
     els.nextPage.disabled = state.page >= pageCount;
     els.centerVisibleCount.textContent = String(modelGroups.length);
-    renderCards(modelGroups);
+    els.mobileResultCount.textContent = String(modelGroups.length);
+    els.versionCount.textContent = String(modelGroups.reduce(function (count, group) { return count + group.versions.size; }, 0));
+    els.tableCounts.textContent = modelGroups.length + " 个型号 · " + els.versionCount.textContent + " 个具体版本";
+    if (state.mode === "center") { renderCards(modelGroups, active); }
     renderSelectedTags();
-    renderTableBody(filtered);
+    if (state.mode === "table") { renderTableBody(filtered); }
     renderActiveFilters();
   }
 
@@ -1154,7 +1348,7 @@
 
   function exportCurrentCsv() {
     var rows = getFilteredRows();
-    var columns = state.columns.filter(function (column) { return state.visibleColumns.has(column); });
+    var columns = state.resultColumns;
     var lines = [columns.map(csvEscape).join(",")];
     rows.forEach(function (row) {
       lines.push(columns.map(function (column) { return csvEscape(row[column]); }).join(","));
@@ -1163,7 +1357,9 @@
   }
 
   function exportCurrentJson() {
-    downloadBlob("phone-config-current.json", "application/json;charset=utf-8", JSON.stringify(getFilteredRows(), null, 2));
+    downloadBlob("phone-config-current.json", "application/json;charset=utf-8", JSON.stringify(getFilteredRows(), function (key, value) {
+      return key.startsWith("_") ? undefined : value;
+    }, 2));
   }
 
   function snapshotFilters() {
@@ -1171,23 +1367,26 @@
       search: state.search,
       brand: state.brand,
       series: state.series,
-      columnFilters: state.columnFilters,
-      rangeFilters: state.rangeFilters,
-      featureFilters: state.featureFilters,
+      columnFilters: structuredClone(state.columnFilters),
+      rangeFilters: structuredClone(state.rangeFilters),
+      enumFilters: structuredClone(state.enumFilters),
+      featureFilters: structuredClone(state.featureFilters),
       sortField: state.sortField,
       sortDir: state.sortDir,
-      sortLevels: state.sortLevels,
+      sortLevels: structuredClone(state.sortLevels),
       mode: state.mode,
       visibleColumns: Array.from(state.visibleColumns)
     };
   }
 
   function applySnapshot(snapshot) {
+    snapshot = structuredClone(snapshot);
     state.search = snapshot.search || "";
     state.brand = snapshot.brand || "";
     state.series = snapshot.series || "";
     state.columnFilters = snapshot.columnFilters || {};
     state.rangeFilters = snapshot.rangeFilters || {};
+    state.enumFilters = snapshot.enumFilters || {};
     state.featureFilters = snapshot.featureFilters || {};
     state.sortField = snapshot.sortField || "";
     state.sortDir = snapshot.sortDir || "asc";
@@ -1386,7 +1585,7 @@
     var snapshot = snapshotFilters();
     var activeNames = [];
     (state.config.conditions || []).forEach(function (condition) {
-      if (state.featureFilters[condition.id] || state.rangeFilters[condition.id]) {
+      if (conditionFilter(condition)) {
         activeNames.push(condition.label);
       }
     });
@@ -1432,7 +1631,25 @@
   }
 
   function bindEvents() {
-
+    bindCellSelection();
+    els.mobileRestoreDefaults.addEventListener("click", function () { els.resetFilters.click(); });
+    els.mobileViewResults.addEventListener("click", function () {
+      els.resultSummary.focus({ preventScroll: true });
+      els.resultSummary.scrollIntoView({ block: "start" });
+    });
+    els.centerFilters.addEventListener("click", function (event) {
+      var scope = event.target.dataset.scope;
+      if (scope) { resetGroup(scope, event.target.dataset.action === "restore"); }
+    });
+    els.selectedTags.addEventListener("click", function (event) {
+      var id = event.target.dataset.conditionId;
+      if (!id) { return; }
+      delete state.enumFilters[id];
+      delete state.rangeFilters[id];
+      delete state.featureFilters[id];
+      state.page = 1;
+      renderEverything();
+    });
     els.centerMode.addEventListener("click", function () { state.mode = "center"; renderEverything(); });
     els.tableMode.addEventListener("click", function () {
       state.mode = "table";
@@ -1443,10 +1660,21 @@
       els.centerBrandFilter.addEventListener("change", function (event) { state.brand = event.target.value; state.series = ""; state.page = 1; state.cardLimit = 24; renderEverything(); });
       els.centerSeriesFilter.addEventListener("change", function (event) { state.series = event.target.value; state.page = 1; state.cardLimit = 24; renderResultsOnly(); renderCenterFilters(); });
     }
-    els.centerConditionList.addEventListener("change", function (event) {
+    els.centerFilters.addEventListener("change", function (event) {
       if (event.target.type !== "checkbox") { return; }
       var condition = (state.config.conditions || []).find(function (item) { return item.id === event.target.dataset.conditionId; });
       if (!condition) { return; }
+      if (condition.type === "enum") {
+        var choices = new Set(state.enumFilters[condition.id]);
+        if (event.target.checked) { choices.add(event.target.value); }
+        else { choices.delete(event.target.value); }
+        if (choices.size) { state.enumFilters[condition.id] = Array.from(choices); }
+        else { delete state.enumFilters[condition.id]; }
+        event.target.closest("details").querySelector("summary").textContent = conditionTagLabel(condition);
+        state.page = 1;
+        renderResultsOnly();
+        return;
+      }
       if (condition.type === "range") {
         if (event.target.checked) { state.rangeFilters[condition.id] = { min: condition.defaultMin || "", max: condition.defaultMax || "" }; }
         else { delete state.rangeFilters[condition.id]; }
@@ -1456,7 +1684,7 @@
       }
       state.page = 1; state.cardLimit = 24; renderConditions(); renderCenterFilters(); renderResultsOnly();
     });
-    els.centerConditionList.addEventListener("input", function (event) {
+    els.centerFilters.addEventListener("input", function (event) {
       if (!event.target.dataset.side) { return; }
       var id = event.target.dataset.conditionId;
       var condition = (state.config.conditions || []).find(function (item) { return item.id === id; });
@@ -1608,13 +1836,17 @@
       renderResultsOnly();
     });
 
+    els.fieldOperator.addEventListener("change", renderFieldChoices);
+    els.fieldSelect.addEventListener("change", renderFieldChoices);
     els.applyFieldFilter.addEventListener("click", function () {
-      if (!els.fieldSelect.value || !els.fieldValue.value) {
+      var value = els.fieldOperator.value === "in" ?
+        Array.from(els.fieldChoices.selectedOptions, function (option) { return option.value; }) : els.fieldValue.value.trim();
+      if (!els.fieldSelect.value || !value.length) {
         return;
       }
       state.columnFilters[els.fieldSelect.value] = {
         operator: els.fieldOperator.value,
-        value: els.fieldValue.value
+        value: value
       };
       els.fieldValue.value = "";
       state.page = 1;
@@ -1627,6 +1859,7 @@
         return;
       }
       delete state.columnFilters[event.target.dataset.column];
+      renderFieldChoices();
       state.page = 1;
       renderTableHead();
       renderResultsOnly();
@@ -1673,6 +1906,7 @@
       state.columnFilters = {};
       state.rangeFilters = cloneDefaultRangeFilters();
       state.featureFilters = cloneDefaultFeatureFilters();
+      state.enumFilters = cloneDefaultEnumFilters();
       state.search = "";
       state.brand = "";
       state.series = "";
@@ -1759,7 +1993,7 @@
     els.exportJson.addEventListener("click", exportCurrentJson);
   }
 
-  function initializeRows(rows) {
+  function initializeRows(rows, observations) {
     var normalized = normalizeRowColumns((Array.isArray(rows) ? rows : []).map(function (row) {
       var next = Object.assign({}, row);
       if (!next["品牌"] && next["brand"]) {
@@ -1767,12 +2001,14 @@
       }
       return next;
     }));
-    state.rows = normalized;
+    state.rows = PhoneCore.prepareRows(normalized, state.config, observations);
+    renderDatasetCounts();
     state.expandedSeries.clear();
     state.seriesViewSignature = "";
     state.cardLimit = 24;
     state.rangeFilters = cloneDefaultRangeFilters();
     state.featureFilters = cloneDefaultFeatureFilters();
+    state.enumFilters = cloneDefaultEnumFilters();
     state.columns = buildColumns(state.rows);
     state.visibleColumns = new Set();
     (state.config.defaultVisibleColumns || []).forEach(function (column) {
@@ -1797,8 +2033,11 @@
       // 用 manifest.updatedAt 作版本参数——数据更新则 URL 变化（CDN miss 拉新），
       // 数据未变则 URL 相同（CDN 命中缓存——不重复下载 11MB）。
       var ts = (state.manifest && state.manifest.updatedAt) ? encodeURIComponent(state.manifest.updatedAt) : String(Date.now());
-      return fetchJson(latestPath + "?t=" + ts).then(function (latest) {
-        initializeRows(latest);
+      var observationPath = state.manifest?.files?.observations;
+      var extra = typeof observationPath === "string" && observationPath ?
+        fetchJson(observationPath + "?t=" + ts).catch(function () { return null; }) : null;
+      return Promise.all([fetchJson(latestPath + "?t=" + ts), extra]).then(function (payload) {
+        initializeRows(payload[0], payload[1]);
         var dateText = "最新数据";
         if (state.manifest) {
           if (state.manifest.updatedAt) {
@@ -1814,7 +2053,8 @@
             dateText = "数据日期 " + state.manifest.date;
           }
         }
-        els.dataMeta.textContent = dateText + " · 综合收录 " + state.rows.length + " 台手机";
+        els.dataMeta.textContent = dateText + " · 收录 " + state.rows.length + " 条记录" +
+          (observationPath && !payload[1] ? " · 附加来源和报价暂不可用" : "");
       }).catch(function () {
         initializeRows(SAMPLE_ROWS);
         els.dataMeta.textContent = "最新数据加载失败 · 当前显示预览示例";
@@ -1834,6 +2074,10 @@
     return loadRemoteHistory();
   }
 
+  if (!PhoneCore) {
+    els.dataMeta.textContent = "筛选组件加载失败，请刷新页面";
+    return;
+  }
   bindEvents();
   loadData().then(function () {
     renderEverything();

@@ -1,10 +1,10 @@
 {
-  "version": 1,
+  "version": 2,
   "defaultDataset": "latest",
   "hiddenByDefault": ["数据来源", "source"],
   "dropIfUniformPositive": [],
   "defaultVisibleColumns": [
-    "型号", "品牌", "上市时间", "价格", "验证状态", "数据来源",
+    "型号", "品牌", "上市时间", "销售状态", "首发价", "价格", "参考报价", "电商最低报价", "最新报价", "报价日期", "验证状态", "数据来源",
     "处理器", "内存", "存储", "屏幕", "屏占比", "电池", "机身厚度",
     "机身重量", "指纹识别", "面部识别", "网络类型", "NFC", "无线连接",
     "机身接口", "有线充电", "无线充电", "快充协议", "交叉验证差异",
@@ -28,11 +28,21 @@
     {"id": "nfc", "label": "NFC", "type": "feature", "fields": ["NFC"], "keywords": ["NFC"], "requireKeyword": true},
     {"id": "face_id", "label": "面部识别", "type": "feature", "fields": ["面部识别", "生物识别设计", "感应器"], "keywords": ["面部", "人脸"], "requireKeyword": true},
     {"id": "fingerprint", "label": "指纹识别", "type": "feature", "fields": ["指纹识别", "生物识别设计", "感应器"], "keywords": ["指纹"], "requireKeyword": true},
-    {"id": "wireless_charging", "label": "无线充电", "type": "feature", "fields": ["无线充电", "无线反向充电"], "keywords": ["无线充电", "无线反向充电"]},
-    {"id": "fast_charging", "label": "快速充电", "type": "feature", "fields": ["有线充电", "快充协议", "充电"], "keywords": ["快充", "闪充", "超级充电"], "requireKeyword": true}
+    {"id": "wireless_charging", "label": "无线充电", "type": "feature", "fields": ["无线充电"], "keywords": ["无线充电", "无线快充", "无线闪充", "无线秒充", "MagSafe"]},
+    {"id": "reverse_wireless", "label": "无线反充", "type": "feature", "fields": ["无线反向充电", "无线反充", "无线充电"], "keywords": ["无线反充", "无线反向充电", "反向无线充电"]},
+    {"id": "sale", "label": "销售状态", "type": "enum", "field": "销售状态", "options": ["在售", "停售", "未上市", "未知"]},
+    {"id": "chip", "label": "处理器", "type": "enum", "field": "处理器"},
+    {"id": "panel", "label": "屏幕材质", "type": "enum", "field": "屏幕材质"},
+    {"id": "fingerprint_type", "label": "指纹类型", "type": "enum", "field": "指纹类型"},
+    {"id": "refresh", "label": "刷新率", "type": "range", "field": "屏幕刷新率", "unit": "Hz"},
+    {"id": "size", "label": "屏幕尺寸", "type": "range", "field": "屏幕尺寸", "unit": "英寸"},
+    {"id": "wired_watts", "label": "有线充电", "type": "range", "field": "有线充电", "unit": "W"},
+    {"id": "wireless_watts", "label": "无线充电", "type": "range", "field": "无线充电", "unit": "W"},
+    {"id": "fast_charging", "label": "标注快充或有线≥20W", "type": "feature", "fields": ["有线充电", "快充协议", "充电"], "keywords": ["快充", "闪充", "超级充电"], "requireKeyword": true, "minWatts": 20}
   ],
   "centerConditionGroups": [
-    {"id": "ranges", "label": "核心规格", "conditionIds": ["price", "battery", "memory", "storage", "weight"]},
-    {"id": "features", "label": "常用功能", "conditionIds": ["nfc", "face_id", "fingerprint", "wireless_charging", "fast_charging"]}
+    {"id": "ranges", "label": "核心规格", "core": true, "conditionIds": ["price", "battery", "memory", "storage", "weight", "sale"]},
+    {"id": "hardware", "label": "性能与屏幕", "conditionIds": ["chip", "panel", "refresh", "size", "fingerprint_type"]},
+    {"id": "features", "label": "常用功能", "conditionIds": ["nfc", "face_id", "fingerprint", "wireless_charging", "reverse_wireless", "fast_charging", "wired_watts", "wireless_watts"]}
   ]
 }

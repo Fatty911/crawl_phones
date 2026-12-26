@@ -1,5 +1,6 @@
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import stat
@@ -78,40 +79,52 @@ def test_rejects_vps_checksum_mismatch(tmp_path):
         bridge.prepare(archive, expected, tmp_path / "site")
 
 
-def test_verify_retries_stale_manifest(tmp_path, monkeypatch):
-    archive, expected = payload(tmp_path)
+def phone_site(tmp_path):
+    archive, expected = payload(tmp_path, {"latestJson":"data/latest.json", "latestCsv":"data/latest.csv"},
+                                ("data/latest.csv", b"id\n"))
     site = tmp_path / "site"
     bridge.prepare(archive, expected, site)
+    manifest = json.loads(expected.read_bytes())
+    manifest.update(rowCount=10, sourceCounts={"CNMO":10})
+    (site / "data/manifest.json").write_text(json.dumps(manifest))
+    (site / "data/latest.json").write_text(json.dumps([{"型号":"A","数据来源":"CNMO"}]*10))
+    (site / "data/latest.csv").write_text("型号\n" + "A\n"*10, encoding="utf-8-sig")
+    return site
+
+
+def test_verify_retries_stale_manifest(tmp_path, monkeypatch):
+    site = phone_site(tmp_path)
     requests = []
-    class Response:
-        def __enter__(self):
-            return self
-        def __exit__(self, *args):
-            pass
-        def read(self):
-            return b"{}" if len(requests) == 1 else expected.read_bytes()
     def fetch(request, timeout):
         requests.append(request)
-        return Response()
+        name = bridge.urllib.parse.urlsplit(request.full_url).path.lstrip("/")
+        return io.BytesIO(b"{}" if len(requests) == 1 else (site / name).read_bytes())
     monkeypatch.setattr(bridge.urllib.request, "urlopen", fetch)
     monkeypatch.setattr(bridge.time, "sleep", lambda _: None)
     bridge.verify(site, "https://pages.example/", attempts=2)
-    assert len(requests) == 2
+    assert len(requests) == 4
     assert requests[0].get_header("User-agent")
     assert requests[0].get_header("Cache-control") == "no-cache"
 
 
-def test_verify_fails_for_permanent_mismatch(tmp_path, monkeypatch):
-    archive, expected = payload(tmp_path)
-    site = tmp_path / "site"
-    bridge.prepare(archive, expected, site)
-    class Response:
-        def __enter__(self):
-            return self
-        def __exit__(self, *args):
-            pass
-        def read(self):
-            return b"{}"
-    monkeypatch.setattr(bridge.urllib.request, "urlopen", lambda *args, **kwargs: Response())
+@pytest.mark.parametrize("stale", ["data/manifest.json","data/latest.json","data/latest.csv","app.js"])
+def test_verify_fails_for_permanent_mismatch(tmp_path, monkeypatch, stale):
+    site = phone_site(tmp_path)
+    (site / "app.js").write_bytes(b"new")
+    def fetch(request, timeout):
+        name = bridge.urllib.parse.urlsplit(request.full_url).path.lstrip("/")
+        return io.BytesIO(b"old" if name == stale else (site / name).read_bytes())
+    monkeypatch.setattr(bridge.urllib.request, "urlopen", fetch)
     with pytest.raises(ValueError, match="did not match"):
         bridge.verify(site, "https://pages.example/", attempts=1)
+
+
+def test_verify_rejects_invalid_source_counts_and_missing_csv_rows(tmp_path):
+    site = phone_site(tmp_path)
+    (site / "data/latest.json").write_text(json.dumps([{"型号":"A"}]*10))
+    with pytest.raises(ValueError,match="count mismatch"):
+        bridge.phone_inventory(site)
+    (site / "data/latest.json").write_text(json.dumps([{"型号":"A","数据来源":"CNMO"}]*10))
+    (site / "data/latest.csv").write_text("型号\nA\n",encoding="utf-8")
+    with pytest.raises(ValueError,match="CSV"):
+        bridge.phone_inventory(site)

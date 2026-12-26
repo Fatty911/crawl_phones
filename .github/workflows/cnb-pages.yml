@@ -45,6 +45,13 @@ jobs:
       - name: Validate and extract verified payload
         run: python scripts/prepare_cnb_pages.py --archive release/verified-site.zip --manifest release/manifest.json --site cnb-site
 
+      - name: Check published data and matching filter behavior
+        run: |
+          python -c "from scripts.prepare_cnb_pages import phone_inventory; phone_inventory('cnb-site')"
+          if [ -f cnb-site/phone-core.js ]; then
+            node scripts/check_phone_pages.js cnb-site
+          fi
+
       - name: Configure Pages
         uses: actions/configure-pages@main
 
@@ -57,7 +64,7 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@main
 
-      - name: Verify deployed manifest
+      - name: Verify deployed manifest, scripts and data
         env:
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
         run: python scripts/prepare_cnb_pages.py --site cnb-site --verify-url "$PAGE_URL"

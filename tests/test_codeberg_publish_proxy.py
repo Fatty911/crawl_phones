@@ -16,14 +16,14 @@ def codeberg_scripts():
                             yield stage['script']
 
 
-def run_stage(script, *, enabled='true', bootstrap_rc='0', health_rc='0', token='test-token'):
+def run_stage(script, *, enabled='true', bootstrap_rc='0', health_rc='0', token='test-token', refusal=''):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         for folder in ('site', 'docs'):
             (root / folder).mkdir()
             (root / folder / 'index.html').write_text('verified')
         marker = root / 'pushed.txt'
-        env = dict(os.environ, CODEBERG_TOKEN=token, PROXY_TEST_ENABLED=enabled,
+        env = dict(os.environ, CODEBERG_TOKEN=token, PROXY_TEST_ENABLED=enabled, REFUSAL=refusal,
                    BOOTSTRAP_RC=bootstrap_rc, CODEBERG_HEALTH_RC=health_rc, PUSH_MARKER=marker.as_posix())
         script = script.replace('/tmp/codeberg-proxy.env', (root / 'proxy.env').as_posix())
         script = script.replace('/tmp/codeberg-proxy.sh', (root / 'proxy.sh').as_posix())
@@ -39,6 +39,13 @@ def run_stage(script, *, enabled='true', bootstrap_rc='0', health_rc='0', token=
           printf 'PROXY_ENABLED=%s\nHTTPS_PROXY=http://127.0.0.1:7890\nHTTP_PROXY=http://127.0.0.1:7890\n' "$PROXY_TEST_ENABLED" > "$target"
         }
         git() {
+          if [ "$1" = ls-remote ]; then printf '%040d\trefs/heads/pages\n' 1; fi
+          if [ "$1" = push ] && [ -n "$REFUSAL" ]; then
+            echo 'remote: Forgejo: Quota exceeded' >&2
+            echo ' ! [remote rejected] pages -> pages (pre-receive hook declined)' >&2
+            if [ "$REFUSAL" = mixed ]; then echo 'fatal: connection lost' >&2; fi
+            return 1
+          fi
           if [ "$1" = push ]; then printf '%s' "${HTTPS_PROXY:-none}" > "$PUSH_MARKER"; fi
           return 0
         }
@@ -82,3 +89,11 @@ def test_codeberg_missing_token_remains_hard_failure():
         result, proxy = run_stage(script, token='')
         assert result.returncode != 0
         assert proxy is None
+
+
+def test_only_verified_quota_refusal_preserves_the_old_mirror():
+    for script in codeberg_scripts():
+        result, pushed = run_stage(script, refusal="quota")
+        assert result.returncode == 0 and "镜像未更新" in result.stdout and pushed is None
+        result, pushed = run_stage(script, refusal="mixed")
+        assert result.returncode != 0 and pushed is None

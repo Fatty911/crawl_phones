@@ -44,6 +44,34 @@ class PreserveIdentityAssociationsTest(unittest.TestCase):
         merged, _ = self.preserve(rows)
         self.assertEqual(len(merged), 2)
 
+    def test_version_conflict_price_is_evidence_only(self):
+        row = self.row("1122", "", "甲(12+256GB)", source="CNMO")
+        row.update({"内存": "16GB", "价格": "4599", "存储": "256GB"})
+        merged, _ = self.preserve([row])
+        self.assertNotIn("价格", merged[0])
+        self.assertEqual(merged[0]["字段证据"]["待核报价"]["值"]["价格"], "4599")
+        self.assertFalse(merged[0]["来源记录"][0]["price"])
+
+    def test_baseline_source_is_not_redated_or_duplicated(self):
+        old = self.row("123", "", "OPPO K12(8GB/256GB)", "CNMO")
+        old.update({"内存": "8GB", "存储": "256GB", "价格": "2199"})
+        merged, _ = self.preserve([old])
+        self.assertTrue(merged[0]["沿用基线"])
+        self.assertEqual(merged[0]["字段证据"]["内存"]["状态"], "单源")
+        self.assertEqual(merged[0]["来源记录"][0]["id"], "123")
+        self.assertEqual(merged[0]["来源记录"][0]["date"], "")
+        self.assertEqual(merged[0]["来源记录"][0]["url"], "")
+        again, _ = self.preserve(merged)
+        self.assertEqual(again, merged)
+
+    def test_matching_id_does_not_replace_a_different_version(self):
+        old = self.row("123", "", "OPPO K12(8GB/256GB)")
+        other = self.row("123", "", "OPPO K12(16GB/512GB)")
+        with self.assertRaisesRegex(ValueError, "缺少基线身份"):
+            verify_superset([old], [other])
+        merged, _ = self.preserve([old], [other])
+        self.assertEqual({r["版本键"].split("|")[-1] for r in merged}, {"8+256", "16+512"})
+
     def test_full_width_storage_variants_are_distinct(self):
         rows = [self.row("2128105", "2128105|2128360|2641859", "华为nova 14（256GB）", brand="华为"),
                 self.row("2128360", "1627511|2128105|2128360", "华为nova 14（512GB）", brand="华为")]

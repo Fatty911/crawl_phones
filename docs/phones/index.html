@@ -23,7 +23,7 @@
             <span>搜索</span>
             <input id="globalSearch" type="search" placeholder="品牌、型号、配置项...">
           </label>
-          <button class="icon-button" id="resetFilters" type="button" title="清空筛选" aria-label="清空筛选">
+          <button class="icon-button" id="resetFilters" type="button" title="恢复全部默认筛选" aria-label="恢复全部默认筛选">
             <span aria-hidden="true">↺</span>
           </button>
           <button class="text-button" id="saveHistory" type="button">保存筛选</button>
@@ -43,8 +43,20 @@
             <strong id="totalCount">0</strong>
           </div>
           <div>
-            <span class="summary-label" title="三源一致+双源一致">多源核验</span>
+            <span class="summary-label" title="同一条记录关联两个及以上来源">多源覆盖</span>
+            <strong id="coverageCount">0</strong>
+          </div>
+          <div>
+            <span class="summary-label" title="至少两个来源的可比字段一致，其他字段和第三方仍可能有差异">至少两源一致</span>
             <strong id="verifiedCount">0</strong>
+          </div>
+          <div>
+            <span class="summary-label">多源差异</span>
+            <strong id="conflictCount">0</strong>
+          </div>
+          <div>
+            <span class="summary-label">多源未校验</span>
+            <strong id="uncheckedCount">0</strong>
           </div>
           <div>
             <span class="summary-label">中关村在线</span>
@@ -65,27 +77,47 @@
         </section>
 
         <section class="center-region" id="filterCenter" aria-label="手机筛选中心">
-          <div class="center-hero">
-            <div>
-              <span class="eyebrow">数据源手机筛选</span>
-              <h2>按功能与核心配置快速找手机</h2>
-              <p>先按条件筛选型号系列，点击卡片再查看符合条件的具体版本。</p>
-            </div>
-            <div class="center-count"><strong id="centerVisibleCount">0</strong><span>匹配型号系列</span></div>
-          </div>
-          <div class="center-filters">
+          <div class="center-filters" id="centerFilters">
             <section>
-              <h3>核心条件</h3>
-              <div class="center-condition-list" id="centerConditionList" aria-label="核心筛选条件"></div>
+              <div class="condition-heading">
+                <h3>核心条件</h3>
+                <button type="button" class="link-button" data-scope="core" data-action="clear">清空核心条件</button>
+                <button type="button" class="link-button" data-scope="core" data-action="restore">恢复核心默认</button>
+              </div>
+              <p class="scope-note">按北京时间筛选近 36 个自然月上市的手机。仅有年份时保留与时间范围重叠的记录。销售状态不限时含未知状态。预算优先按最新报价筛选，没有报价时使用记录价格。</p>
+              <div class="center-condition-list" id="coreConditionList" aria-label="核心筛选条件"></div>
+            </section>
+            <section>
+              <div class="condition-heading">
+                <h3>常见条件</h3>
+                <button type="button" class="link-button" data-scope="common" data-action="clear" title="同时清空字段筛选">清空常见条件</button>
+                <button type="button" class="link-button" data-scope="common" data-action="restore" title="同时清空字段筛选">恢复常见默认</button>
+              </div>
+              <div class="center-condition-list" id="centerConditionList" aria-label="常见筛选条件"></div>
             </section>
           </div>
           <div class="selected-tags" id="selectedTags"></div>
+          <div class="mobile-filter-actions">
+            <button type="button" id="mobileRestoreDefaults">恢复默认</button>
+            <button type="button" id="mobileViewResults" aria-controls="resultSummary">查看 <strong id="mobileResultCount">0</strong> 个型号</button>
+          </div>
+          <div class="center-hero" id="resultSummary" tabindex="-1">
+            <div>
+              <h2>匹配结果</h2>
+              <p>展开型号查看版本、来源和报价。仅有型号资料的记录不计入具体版本。</p>
+            </div>
+            <div class="center-count" aria-live="polite">
+              <span><strong id="centerVisibleCount">0</strong> 个型号</span>
+              <span><strong id="versionCount">0</strong> 个具体版本</span>
+            </div>
+          </div>
           <div class="card-list" id="cardList"></div>
           <div class="center-actions"><button class="text-button" id="loadMoreCards" type="button">加载更多</button></div>
         </section>
 
         <section class="table-region" id="tableRegion" aria-label="手机配置数据表">
           <div class="quick-filters" aria-label="快速筛选">
+            <strong id="tableCounts" aria-live="polite"></strong>
             <label>
               <span>每页</span>
               <select id="pageSize">
@@ -117,6 +149,7 @@
               <p>清空筛选或等待合并工作流生成最新数据。</p>
             </div>
           </div>
+          <div id="tableStatus" role="status" aria-live="polite"></div>
 
           <footer class="pager">
             <button id="prevPage" type="button">上一页</button>
@@ -143,11 +176,14 @@
               <select id="fieldSelect"></select>
               <select id="fieldOperator" aria-label="筛选方式">
                 <option value="contains">包含</option>
+                <option value="notContains">不包含</option>
+                <option value="in">多选（任一）</option>
                 <option value="gte">≥</option>
                 <option value="lte">≤</option>
                 <option value="equals">=</option>
               </select>
               <input id="fieldValue" type="search" placeholder="包含关键字">
+              <select id="fieldChoices" multiple hidden aria-label="可多选多个值，命中任一项即可"></select>
               <button id="applyFieldFilter" type="button">应用</button>
             </div>
             <div class="active-filters" id="activeFilters"></div>
@@ -197,6 +233,8 @@
         </aside>
       </main>
     </div>
+    <script src="catalogue.js"></script>
+    <script src="phone-core.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

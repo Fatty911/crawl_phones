@@ -18,6 +18,8 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from bs4 import BeautifulSoup
 from restore_pconline_cache import is_semantically_valid_record
+from phone_priority import candidates
+from phone_market import PRICE_LABELS, market_fields
 
 # 字段标准化映射（与 merge_phones.py 保持一致）
 HEADER_MAP = {
@@ -25,7 +27,7 @@ HEADER_MAP = {
     '发布时间': '上市时间',
     '发布日期': '上市时间',
     '上市日期': '上市时间',
-    '电商报价': '价格',
+    **PRICE_LABELS,
     '售价': '价格',
     '报价': '价格',
     '手机名称': '型号',
@@ -551,6 +553,9 @@ def crawl_detail_page(session: requests.Session, phone_id: str, brand: str = '')
                     if key and value:
                         detail[key.strip()] = value.strip()
         
+        detail.update(market_fields(soup, "太平洋电脑网"))
+        if not detail.get("价格") and detail.get("参考报价"):
+            detail["价格"] = detail["参考报价"]
         return detail
         
     except Exception as e:
@@ -852,7 +857,7 @@ def step1_crawl_list_and_detail():
                 sys.exit(10)
             return
         existing_ids = _get_existing_phone_ids()
-        new_phones = [p for p in all_phones if p['id'] not in existing_ids]
+        new_phones = candidates(all_phones, existing_ids, '太平洋电脑网', MAX_PHONES_PER_RUN)
 
         logger.info(f"全量扫描完成：共 {len(all_phones)} 个型号，新增 {len(new_phones)} 个，已有 {len(all_phones) - len(new_phones)} 个")
 
