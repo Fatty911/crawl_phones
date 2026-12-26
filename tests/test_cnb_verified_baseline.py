@@ -8,14 +8,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-SPECS = {
-    "crawl-sim": ("filteredJson", 20, "array", "/tmp/cnb-baseline/baseline.json"),
-    "crawl_cars": ("latestJson", 10000, "array", "/tmp/cnb-baseline/latest.json"),
-    "crawl_laptops": ("latestJson", 50, "items", "baseline/laptops-latest.json"),
-    "crawl_ac": ("latestJson", 50, "items", "baseline/ac-latest.json"),
-    "crawl_phones": ("latestJson", 1, "array", "/tmp/phones-pages-baseline.json"),
-    "crawl_vps_promotions": ("price_history", 1, "history", "site/data/price_history.json"),
-}
+SPEC = json.loads((ROOT / "tests/fixtures/cnb_baseline.json").read_text(encoding="utf-8"))
 
 
 def baseline_stages():
@@ -33,10 +26,10 @@ def baseline_stages():
 
 def test_all_baseline_entrypoints_require_latest_complete_immutable_release():
     stages = baseline_stages()
-    assert len(stages) == (3 if ROOT.name == "crawl_cars" else 2)
+    assert len(stages) == SPEC["entrypoints"]
     for stage in stages:
         script = stage["script"]
-        assert "download_verified_release.py --repo Fatty911/" + ROOT.name + " --no-legacy" in script
+        assert "download_verified_release.py --repo Fatty911/" + SPEC["repository"] + " --no-legacy" in script
         assert script.index("download_verified_release.py") < script.index("prepare_cnb_pages.py") < script.index("shutil.copyfile")
         assert "--manifest /tmp/cnb-verified-baseline-assets/manifest.json" in script
         assert "curl " not in script and "docs/data/latest.json" not in script
@@ -47,7 +40,7 @@ def test_all_baseline_entrypoints_require_latest_complete_immutable_release():
 
 
 def exercise_baseline(tmp_path, count):
-    key, minimum, shape, target_name = SPECS[ROOT.name]
+    key, shape, target_name = SPEC["sourceKey"], SPEC["shape"], SPEC["destination"]
     rows = [{"identity": str(i), "source_id": str(i), "atomic_source_names": ["fixture"], "商品": "真实保留字段"}
             for i in range(count)]
     payload = {"items": rows, "generated_at": "2026-01-01T00:00:00Z"} if shape == "items" else rows
@@ -58,7 +51,7 @@ def exercise_baseline(tmp_path, count):
     encoded = json.dumps(payload, ensure_ascii=False, indent=1).encode("utf-8")
     selected.write_bytes(encoded)
     files = {"latestJson": "data/complete.json", "filteredJson": "data/complete.json"}
-    if ROOT.name == "crawl-sim":
+    if SPEC["repository"] == "crawl-sim":
         # The in-display subset must never substitute for the full raw baseline.
         files["latestJson"] = "data/shown-only.json"
         (data / "shown-only.json").write_text("[]")
@@ -76,16 +69,16 @@ def exercise_baseline(tmp_path, count):
 
 
 def test_verified_baseline_preserves_full_payload_bytes_identity_and_history_priority(tmp_path):
-    minimum = SPECS[ROOT.name][1]
+    minimum = SPEC["minimumRows"]
     process, target, expected = exercise_baseline(tmp_path, minimum)
     assert process.returncode == 0, process.stderr
     assert target.read_bytes() == expected
-    if ROOT.name == "crawl_vps_promotions":
+    if SPEC["repository"] == "crawl_vps_promotions":
         assert (tmp_path / "state/history.json").read_bytes() == expected
 
 
 def test_empty_or_undersized_verified_baseline_fails_instead_of_using_old_data(tmp_path):
-    minimum = SPECS[ROOT.name][1]
+    minimum = SPEC["minimumRows"]
     process, target, _ = exercise_baseline(tmp_path, minimum - 1)
     assert process.returncode != 0
     assert "verified baseline incomplete" in process.stderr

@@ -1,0 +1,8 @@
+{
+  "repository": "crawl_phones",
+  "entrypoints": 2,
+  "sourceKey": "latestJson",
+  "minimumRows": 1,
+  "shape": "array",
+  "destination": "/tmp/phones-pages-baseline.json"
+}
