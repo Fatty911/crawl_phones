@@ -49,22 +49,26 @@ def test_ranked_repair_retains_new_phones_and_bounds_rechecks(tmp_path):
         assert candidates(phones,{"11"},"CNMO",3) == phones[:2]
 
 
-def test_cnb_schedule_and_manual_use_same_verification():
+def test_platform_only_processes_and_mirrors_aws_artifacts():
     config = yaml.safe_load((ROOT/".cnb.yml").read_text(encoding="utf-8"))["main"]
-    pipeline = [jobs[0] for name,jobs in config.items() if name == "api_trigger" or name.startswith("crontab:")]
-    assert len(pipeline) == 2
-    for job in pipeline:
-        scripts = "\n".join(stage.get("script","") for stage in job["stages"])
-        markers = ["export PHONE_PRIORITY_BASELINE=", "python scripts/merge_phones.py",
-                   "python scripts/preserve_publish_baseline.py", "python scripts/verify_publish_superset.py",
-                   "python scripts/phone_observations.py", "python scripts/phone_manifest.py",
-                   "node scripts/check_phone_pages.js site --report", "python scripts/publish_github_release.py",
-                   "python scripts/prepare_cnb_pages.py --site site --verify-url"]
-        indexes = [scripts.index(marker) for marker in markers]
-        assert indexes == sorted(indexes)
+    assert not any(name.startswith("crontab:") for name in config)
+    mirror = "\n".join(stage["script"] for stage in config["api_trigger"][0]["stages"])
+    assert "PHONE_RELEASE" in mirror and "release/selected-release.txt" in mirror
+    assert "merge_phones.py" not in mirror and "crawl_state" not in mirror
+    assert mirror.index("--no-legacy") < mirror.index("prepare_cnb_pages.py") < mirror.index("wrangler")
+    processing = yaml.safe_load((ROOT / ".github/workflows/process-aws-phones.yml").read_text(encoding="utf-8"))
+    scripts = "\n".join(step.get("run", "") for step in processing["jobs"]["process"]["steps"])
+    for command in ("crawl_zol.py", "crawl_pconline.py", "crawl_cnmo.py", "aws_phone_collect.py"):
+        assert command not in scripts and command not in mirror
+    markers = ["download_verified_release.py", "python scripts/phone_batch.py", "python scripts/merge_phones.py",
+               "python scripts/preserve_publish_baseline.py --recover-archive", "python scripts/verify_publish_superset.py",
+               "python scripts/phone_observations.py", "--collected raw-batch/oem.json", "python scripts/phone_manifest.py",
+               "node scripts/check_phone_pages.js site --report", "python scripts/publish_github_release.py"]
+    indexes = [scripts.index(marker) for marker in markers]
+    assert indexes == sorted(indexes)
 
 
-def test_cnb_rechecks_same_site_before_proxy_cleanup_and_state_push():
+def test_cnb_rechecks_same_site_before_proxy_cleanup_and_mirroring(tmp_path):
     expected = json.loads((ROOT / "tests/fixtures/cnb_baseline.json").read_bytes())["verifyUrl"]
     config = yaml.safe_load((ROOT / ".cnb.yml").read_text(encoding="utf-8"))["main"]
     for name, jobs in config.items():
@@ -72,7 +76,7 @@ def test_cnb_rechecks_same_site_before_proxy_cleanup_and_state_push():
             continue
         stages = jobs[0]["stages"]
         names = [stage["name"] for stage in stages]
-        assert names.index("线上验收") < names.index("清理代理环境") < names.index("回推增量状态")
+        assert names.index("线上验收") < names.index("清理代理环境") < names.index("发布到Codeberg Pages")
         script = stages[names.index("线上验收")]["script"]
         check = "scripts/prepare_cnb_pages.py --site site --verify-url " + expected
         assert script.count(check) == 2
@@ -80,10 +84,14 @@ def test_cnb_rechecks_same_site_before_proxy_cleanup_and_state_push():
             (0, "false", 1, True, 1), (1, "true", 0, True, 2),
             (1, "false", 0, False, 1), (1, "true", 1, False, 2),
         ]:
-            mock_script = script.replace(". /tmp/proxy.sh", f"PROXY_ENABLED={enabled}; HTTPS_PROXY=http://127.0.0.1:7890")
+            mock_script = script.replace("/tmp/proxy.", (tmp_path / "proxy.").as_posix())
             mocks = f"""
             attempt=0
             python() {{
+                if [ "$1" = scripts/setup_proxy_runtime.py ]; then
+                    printf 'PROXY_ENABLED={enabled}\\nHTTPS_PROXY=http://127.0.0.1:7890\\n' > "$3"
+                    return 0
+                fi
                 echo "checking $*"
                 attempt=$((attempt + 1))
                 if [ "$attempt" = 1 ]; then return {direct}; fi

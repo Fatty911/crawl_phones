@@ -1,0 +1,21 @@
+[Unit]
+Description=Collect phone sources via Mihomo and dispatch GitHub processing
+After=network-online.target mihomo.service
+Wants=network-online.target
+StartLimitIntervalSec=3h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+StateDirectory=crawl-phones
+StateDirectoryMode=0700
+UMask=0077
+WorkingDirectory=/opt/crawl-phones/current
+ExecStartPre=/usr/bin/systemctl is-active --quiet mihomo.service
+ExecStart=/usr/bin/python3 -Bu scripts/aws_phone_runner.py
+Restart=on-failure
+RestartPreventExitStatus=75
+RestartSec=5min
+TimeoutStartSec=55min
+MemoryMax=512M
+TasksMax=32

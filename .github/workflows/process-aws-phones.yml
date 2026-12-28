@@ -1,0 +1,104 @@
+name: Process AWS phone batch
+run-name: Process ${{ inputs.aws_raw_release }}
+on:
+  workflow_dispatch:
+    inputs:
+      aws_raw_release:
+        required: true
+        type: string
+      manifest_sha256:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: process-aws-phones
+  cancel-in-progress: false
+
+jobs:
+  process:
+    if: github.ref == 'refs/heads/main' && github.repository == 'Fatty911/crawl_phones'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@main
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@main
+        with:
+          python-version: "3.12"
+      - name: 语法及回归测试
+        run: |
+          python -m pip install -r requirements.txt pytest
+          python -m py_compile scripts/*.py
+          python -m pytest -q tests
+          node tests/phone_core.test.js
+          node --test tests/phone_ui.test.js
+      - name: 获取线上发布基线
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          python scripts/download_verified_release.py --repo Fatty911/crawl_phones --no-legacy --dir /tmp/cnb-verified-baseline-assets
+          python scripts/prepare_cnb_pages.py --archive /tmp/cnb-verified-baseline-assets/verified-site.zip --manifest /tmp/cnb-verified-baseline-assets/manifest.json --site /tmp/cnb-verified-baseline-site
+          python - <<'PY'
+          import json, shutil
+          from pathlib import Path
+          site = Path("/tmp/cnb-verified-baseline-site")
+          manifest = json.loads((site / "data/manifest.json").read_text(encoding="utf-8"))
+          source = site / manifest["files"]["latestJson"]
+          if not source.resolve().is_relative_to(site.resolve()):
+              raise ValueError("baseline path escapes verified site")
+          payload = json.loads(source.read_text(encoding="utf-8"))
+          if not isinstance(payload, list):
+              raise ValueError("verified baseline must be an array")
+          rows = payload
+          if len(rows) < 1:
+              raise ValueError(f"verified baseline incomplete: {len(rows)} rows < 1")
+          target = Path("/tmp/phones-pages-baseline.json")
+          target.parent.mkdir(parents=True, exist_ok=True)
+          shutil.copyfile(source, target)
+          print(f"verified immutable baseline: {len(rows)} rows -> {target}")
+          PY
+      - name: 验证原始批次及采集版本
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RAW_TAG: ${{ inputs.aws_raw_release }}
+          RAW_DIGEST: ${{ inputs.manifest_sha256 }}
+        run: python scripts/phone_batch.py
+      - name: 合并并验证历史覆盖
+        env:
+          TZ: Asia/Shanghai
+        run: |
+          set -euo pipefail
+          : "${MERGE_DATE:?missing verified batch day}"
+          python scripts/merge_phones.py
+          candidate="data/merged_phones_$MERGE_DATE"
+          test -s "$candidate.json" && test -s "$candidate.csv" || exit 1
+          python scripts/preserve_publish_baseline.py --recover-archive /tmp/phones-pages-baseline.json "$candidate.json" "$candidate.csv"
+          python scripts/verify_publish_superset.py /tmp/phones-pages-baseline.json "$candidate.json"
+          mkdir -p site/data
+          cp -R docs/phones/. site/
+          cp "$candidate.json" site/data/latest.json
+          cp "$candidate.csv" site/data/
+          if [ -f "data/merge_evidence_report_$MERGE_DATE.json" ]; then
+            cp "data/merge_evidence_report_$MERGE_DATE.json" site/data/merge_evidence_report.json
+          fi
+          touch site/.nojekyll
+          python scripts/phone_observations.py --input site/data/latest.json --output site/data/phone_observations.json \
+            --previous /tmp/cnb-verified-baseline-site/data/phone_observations.json --collected raw-batch/oem.json
+          python scripts/phone_manifest.py site "$MERGE_DATE" raw-batch/provenance.json
+          node scripts/check_phone_pages.js site --report /tmp/cnb-verified-baseline-site/data/phone-gaps.json
+          python -c "from scripts.prepare_cnb_pages import phone_inventory; phone_inventory('site')"
+      - name: 发布已验证站点并触发 Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest=$(python scripts/download_verified_release.py --repo "$GITHUB_REPOSITORY" --no-legacy --print-tag)
+          test "$latest" = "$(cat /tmp/cnb-verified-baseline-assets/selected-release.txt)"
+          python scripts/publish_github_release.py --site-dir site --repo "$GITHUB_REPOSITORY" --tag "$PROCESSED_TAG" --workflow cnb-pages.yml

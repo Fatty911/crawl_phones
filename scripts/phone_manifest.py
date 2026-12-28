@@ -7,7 +7,7 @@ import sys
 from prepare_cnb_pages import phone_inventory
 
 
-def build(site, date):
+def build(site, date, provenance=None):
     datetime.strptime(date, "%Y%m%d")
     data = Path(site) / "data"
     rows = json.loads((data / "latest.json").read_bytes())
@@ -22,10 +22,15 @@ def build(site, date):
     manifest = {"date": date, "updatedAt": datetime.now(timezone.utc).isoformat(), "rowCount": len(rows),
                 "sourceCounts": counts, "files": files,
                 "retainedRows": sum(row.get("沿用基线") is True for row in rows)}
+    if provenance:
+        batch = json.loads(Path(provenance).read_bytes())
+        if batch.keys() & manifest.keys():
+            raise ValueError("provenance cannot replace inventory")
+        manifest.update(batch)
     (data / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     phone_inventory(site)
     print(manifest)
 
 
 if __name__ == "__main__":
-    build(Path(sys.argv[1]), sys.argv[2])
+    build(Path(sys.argv[1]), sys.argv[2], *sys.argv[3:])

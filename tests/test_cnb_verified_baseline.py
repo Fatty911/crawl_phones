@@ -12,16 +12,9 @@ SPEC = json.loads((ROOT / "tests/fixtures/cnb_baseline.json").read_text(encoding
 
 
 def baseline_stages():
-    workflow = yaml.safe_load((ROOT / ".cnb.yml").read_text(encoding="utf-8"))
-    stages = []
-    for pipelines in workflow["main"].values():
-        if not isinstance(pipelines, list):
-            continue
-        for pipeline in pipelines:
-            for stage in pipeline.get("stages", []):
-                if stage["name"] in ("获取线上发布基线", "下载线上发布数据（车系ID 来源）"):
-                    stages.append(stage)
-    return stages
+    workflow = yaml.safe_load((ROOT / ".github/workflows/process-aws-phones.yml").read_text(encoding="utf-8"))
+    return [{"script": stage["run"]} for stage in workflow["jobs"]["process"]["steps"]
+            if stage.get("name") == "获取线上发布基线"]
 
 
 def test_all_baseline_entrypoints_require_latest_complete_immutable_release():

@@ -1,0 +1,10 @@
+[Unit]
+Description=Collect phones on the 2nd and 17th in China
+
+[Timer]
+OnCalendar=*-*-02,17 03:00:00 Asia/Shanghai
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

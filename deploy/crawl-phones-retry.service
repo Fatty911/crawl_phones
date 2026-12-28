@@ -1,0 +1,15 @@
+[Unit]
+Description=Resume phone processing or mirror delivery without collecting
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=|/var/lib/crawl-phones/pending
+ConditionPathExists=|/var/lib/crawl-phones/mirror.json
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/crawl-phones/current
+UMask=0077
+ExecStart=/usr/bin/python3 -Bu scripts/aws_phone_runner.py --resume-only
+TimeoutStartSec=45min
+MemoryMax=384M
+TasksMax=16

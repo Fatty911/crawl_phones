@@ -1,0 +1,11 @@
+{
+  "repository": "Fatty911/crawl_phones",
+  "processingWorkflow": "process-aws-phones.yml",
+  "pages": "https://phones.jiucai.eu.org/",
+  "mirror": "xuerui911-mirror/crawl_phones",
+  "sources": ["zol", "pconline", "cnmo"],
+  "production": {"secondsPerSource": 600, "rowsPerSource": 30},
+  "debug": {"secondsPerSource": 300, "rowsPerSource": 20},
+  "proxy": "http://127.0.0.1:7890",
+  "controller": "http://127.0.0.1:9099"
+}

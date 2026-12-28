@@ -1,0 +1,9 @@
+[Unit]
+Description=Retry unfinished phone deliveries every six hours
+
+[Timer]
+OnCalendar=*-*-* 04,10,16,22:40:00 Asia/Shanghai
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -181,7 +181,23 @@ def quote(record, today):
     return {"date": day.isoformat(), "source": source, "price": price, "url": url}
 
 
-def observe(rows, previous, now, budget=60, fetch=download):
+def collected_evidence(collected, catalog, now):
+    entries = {entry["url"]: entry for entry in catalog.values()}
+    fresh, pending = collected["fresh"], collected["pending"]
+    if set(fresh) & set(pending) or set(fresh) | set(pending) != entries.keys():
+        raise ValueError("incomplete or unexpected manufacturer origins")
+    for url, item in fresh.items():
+        entry = entries[url]
+        if (not valid_cache(entry, item, now) or item.get("variantSource") != entry.get("variantSource", url)
+                or not re.fullmatch(r"[0-9a-f]{64}", item.get("sha256", ""))):
+            raise ValueError("invalid collected manufacturer evidence")
+    if any(not re.fullmatch(r"unavailable|unconfirmed|budget|http_(?:[0-9]{3}|unknown)", reason)
+           for reason in pending.values()):
+        raise ValueError("unexpected manufacturer status")
+    return fresh, pending
+
+
+def observe(rows, previous, now, budget=60, fetch=download, *, collected=None):
     if not 0 <= budget <= 210:
         raise ValueError("manufacturer budget must be between 0 and 210 seconds")
     if previous is not None and (previous.get("schema") != 1 or not isinstance(previous.get("rows"), dict)):
@@ -210,7 +226,10 @@ def observe(rows, previous, now, budget=60, fetch=download):
             output[key] = {"prices": [prices[k] for k in sorted(prices)]}
         if models and models[0] and all(model == models[0] for model in models):
             matches[key] = models[0]
-    fresh, pending = refresh({entry["url"]: entry for entry in matches.values()}, budget, now, fetch)
+    if collected is None:
+        fresh, pending = refresh({entry["url"]: entry for entry in matches.values()}, budget, now, fetch)
+    else:
+        fresh, pending = collected_evidence(collected, catalog, now)
     for key, entry in matches.items():
         url = entry["url"]
         evidence = fresh.get(url)
@@ -228,6 +247,7 @@ def main():
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--previous", type=Path)
+    parser.add_argument("--collected", type=Path)
     parser.add_argument("--date", type=date.fromisoformat)
     parser.add_argument("--budget-seconds", type=float, default=60)
     args = parser.parse_args()
@@ -237,7 +257,11 @@ def main():
     previous = None
     if args.previous and args.previous.exists():
         previous = json.loads(args.previous.read_text(encoding="utf-8"))
-    result = observe(json.loads(args.input.read_text(encoding="utf-8")), previous, now, args.budget_seconds)
+    collected = json.loads(args.collected.read_bytes()) if args.collected else None
+    if args.collected and not isinstance(collected, dict):
+        raise ValueError("manufacturer batch must be an object")
+    result = observe(json.loads(args.input.read_text(encoding="utf-8")), previous, now, args.budget_seconds,
+                     collected=collected)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     temp = args.output.with_suffix(".json.tmp")
     temp.write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

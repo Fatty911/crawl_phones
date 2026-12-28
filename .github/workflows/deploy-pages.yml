@@ -20,7 +20,7 @@ jobs:
   deploy-pages:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    if: ${{ success() && (github.event_name != 'release' || (github.event.release.tag_name != 'data-latest' && !startsWith(github.event.release.tag_name, 'cnb-data-'))) }}
+    if: ${{ success() && (github.event_name != 'release' || (!github.event.release.prerelease && github.event.release.tag_name != 'data-latest' && !startsWith(github.event.release.tag_name, 'cnb-data-') && !startsWith(github.event.release.tag_name, 'aws-raw-'))) }}
     permissions:
       contents: read
       actions: read
