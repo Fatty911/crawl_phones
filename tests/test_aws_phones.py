@@ -123,7 +123,17 @@ def test_mihomo_and_process_boundary():
             "--property=ProtectHome=yes"} <= set(command)
     assert batch.CONFIG["proxy"] == "http://127.0.0.1:7890"
     assert list(batch.SOURCES) == batch.CONFIG["sources"]
-    assert "OnCalendar=*-*-02,17 03:00:00 Asia/Shanghai" in (ROOT / "deploy/crawl-phones-aws.timer").read_text()
+
+
+def test_collection_timer_randomizes_each_beijing_morning_without_night_catchup():
+    lines = (ROOT / "deploy/crawl-phones-aws.timer").read_text(encoding="utf-8").splitlines()
+    assert [line for line in lines if line.startswith("OnCalendar=")] == [
+        "OnCalendar=*-*-02,17 09:30:00 Asia/Shanghai"
+    ]
+    assert "RandomizedDelaySec=1h" in lines
+    assert "FixedRandomDelay=false" in lines
+    assert "AccuracySec=1us" in lines
+    assert "Persistent=false" in lines
 
 
 def test_interrupted_mirror_is_retried_without_collection(tmp_path, monkeypatch):

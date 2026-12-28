@@ -2,9 +2,11 @@
 Description=Collect phones on the 2nd and 17th in China
 
 [Timer]
-OnCalendar=*-*-02,17 03:00:00 Asia/Shanghai
-AccuracySec=1s
-Persistent=true
+OnCalendar=*-*-02,17 09:30:00 Asia/Shanghai
+RandomizedDelaySec=1h
+FixedRandomDelay=false
+AccuracySec=1us
+Persistent=false
 
 [Install]
 WantedBy=timers.target
