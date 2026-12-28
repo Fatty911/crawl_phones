@@ -11,6 +11,13 @@ from datetime import date, datetime, timedelta, timezone
 from itertools import combinations
 from urllib.parse import urlsplit
 
+if __package__:
+    from .phone_chip import processor_status
+    from .phone_optics import camera_evidence, camera_status, camera_summary, screen_disputes, screen_status, video_specs, video_status
+else:
+    from phone_chip import processor_status
+    from phone_optics import camera_evidence, camera_status, camera_summary, screen_disputes, screen_status, video_specs, video_status
+
 DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(DIR)
 
@@ -30,7 +37,15 @@ FIXED = [
 ]
 
 VALIDATION_FIELDS = ('处理器', '内存', '存储', '屏幕', '电池', '摄像头参数', '上市时间')
-VALIDATION_MISSING_VALUES = {'', '-', '--', '/', 'n/a', 'null', '暂无', '无', '未知'}
+DISPLAY_FIELDS = ('屏幕尺寸', '屏幕材质', '屏幕分辨率', '屏幕刷新率')
+CHARGING_FIELDS = ('有线充电', '无线充电', '无线反向充电', '有线反向充电', '反向充电')
+EXTRA_FIELDS = ('电池典型容量', '电池额定容量', '电池最小容量', '电池可拆卸性', 'NFC', '机身重量', '机身厚度', '摄像头总数')
+REPORT_FIELDS = (*VALIDATION_FIELDS, *DISPLAY_FIELDS, *CHARGING_FIELDS, *EXTRA_FIELDS,
+                 '内存类型', '存储类型', '后置视频', '前置视频')
+VALIDATION_MISSING_VALUES = {
+    '', '-', '--', '—', '–', '/', 'n/a', 'na', 'null', 'none', 'unknown', 'nan', 'undefined',
+    '未知', '无', '不详', '待定', '暂无', '暂无数据', '暂无信息', '暂无资料', '未提供', '未公布', '未披露', '未说明',
+}
 SOURCE_VALIDATION_ROWS_FIELD = '_source_validation_rows'
 
 AUDITED_EQUIVALENT_HEADER_ALIASES = {
@@ -683,19 +698,28 @@ def semantic_value_equal(a, b):
     return False
 
 
+def reading_tokens(value):
+    text = unicodedata.normalize('NFKC', str(value)).casefold().replace('n/a', 'na')
+    return [token.strip(' \r\n\t>') for token in re.split(r'[|,;、/]', text)]
+
+
 def is_validation_missing(value):
-    if value is None:
-        return True
-    return str(value).strip().casefold() in VALIDATION_MISSING_VALUES
+    return value is None or all(token in VALIDATION_MISSING_VALUES for token in reading_tokens(value))
+
+
+def missing_reading(field, value):
+    if (field == 'NFC' or field in CHARGING_FIELDS) and '无' in reading_tokens(value):
+        return False
+    return is_validation_missing(value)
 
 
 _RESIDUE_PATTERNS = (
     # PConline 名词解释气泡残留：•多点触摸是什么•查看所有多点触摸iQOO
-    (re.compile(r'•[^•|]{1,24}是什么•查看所有[^•|]*'), ''),
+    (re.compile(r'•[^•|;；]{1,24}是什么•查看所有[^•|;；]*'), ''),
     # ZOL 链接残留：更多骁龙 8 Elite Gen5手机>，手机性能排行>| / 手机>
-    (re.compile(r'更多[^>|]{1,30}手机>'), ''),
+    (re.compile(r'更多[^>|;；]{1,30}手机>'), ''),
     (re.compile(r'手机性能排行>'), ''),
-    (re.compile(r'(?:，|,)?[^>|]{0,12}排行>'), ''),
+    (re.compile(r'(?:，|,)?[^>|;；]{0,12}排行>'), ''),
     (re.compile(r'手机>'), ''),
     # 残留的 >| 分隔符清理
     (re.compile(r'>\s*[|｜]'), '|'),
@@ -768,7 +792,86 @@ def normalize_validation_value(field, value):
     return re.sub(r'\s+', '', text)
 
 
+def _calendar_parts(value):
+    match = re.fullmatch(
+        r'((?:19|20)\d{2})(?:(?:年,?|[-/.])(\d{1,2})(?:(?:月|[-/.])(\d{1,2})日?|月)?|年)?',
+        re.sub(r'\s+', '', unicodedata.normalize('NFKC', str(value))),
+    )
+    if match:
+        parts = tuple(int(s) for s in match.groups() if s is not None)
+        try:
+            date(*parts, *([1] * (3 - len(parts))))
+            return parts
+        except ValueError:
+            return None
+    return None
+
+
+def typed_status(field, left, right):
+    if field == '处理器':
+        return processor_status(left, right)
+    if field in ('屏幕', '屏幕刷新率', '屏幕材质', '屏幕分辨率'):
+        return screen_status(left, right)
+    if field == '摄像头参数':
+        return camera_status(left, right)
+    if field in ('前置视频', '后置视频'):
+        return video_status(left, right)
+    if field == 'NFC' or field in CHARGING_FIELDS:
+        def support(value):
+            text = unicodedata.normalize('NFKC', str(value)).strip(' \r\n\t>')
+            if re.search(r'不支持|未配备|不具备|没有|^(无|否|×)$', text):
+                return False
+            if re.search(r'支持|^(是|有|√|●)$|[1-9]\d*\s*[wW瓦]', text):
+                return True
+            return None
+        observations = [{support(part) for part in reading_tokens(v)} - {None} for v in (left, right)]
+        if any(len(items) > 1 for items in observations):
+            return '待核'
+        signals = tuple(next(iter(items), None) for items in observations)
+        if None not in signals:
+            if signals[0] != signals[1]:
+                return '冲突'
+            if field == 'NFC' or not signals[0]:
+                return '一致'
+            powers = [set(re.findall(r'(\d+(?:\.\d+)?)\s*[Ww瓦]', str(v))) for v in (left, right)]
+            if bool(powers[0]) != bool(powers[1]):
+                return '互补'
+            if not any(powers):
+                return '一致'
+    if field in ('机身重量', '机身厚度'):
+        pattern = r'(\d+(?:\.\d+)?)\s*' + ('(?:克|g)' if field == '机身重量' else '(?:毫米|mm)')
+        a, b = ({float(n) for n in re.findall(pattern, str(v), re.I)} for v in (left, right))
+        if a and b:
+            if not a & b:
+                return '冲突'
+            return '一致' if a == b and len(a) == 1 else '待核'
+        if a or b:
+            return '互补'
+    if field == '上市时间':
+        dates = [{_calendar_parts(part) for part in str(v).split('|')} for v in (left, right)]
+        if any(None in group for group in dates):
+            return '待核'
+        matches = {all(x == y for x, y in zip(a, b)) for a in dates[0] for b in dates[1]}
+        if matches == {False}:
+            return '冲突'
+        return '一致' if matches == {True} or dates[0] == dates[1] else '待核'
+    if field in ('电池', '电池典型容量', '电池额定容量', '电池最小容量'):
+        readings = [set(re.findall(r'(\d+)\s*mAh', str(v), re.I)) for v in (left, right)]
+        if all(readings):
+            if not readings[0].intersection(readings[1]):
+                return '冲突'
+            return '一致' if readings[0] == readings[1] and len(readings[0]) == 1 else '待核'
+        if any(readings):
+            return '互补'
+        return '互补'
+    return None
+
+
 def validation_value_equal(field, left, right):
+    if field in ('处理器', '屏幕', '屏幕刷新率', '屏幕材质', '屏幕分辨率', '上市时间'):
+        decision = typed_status(field, left, right)
+        if decision in ('冲突', '一致'):
+            return decision == '一致'
     if normalize_validation_value(field, left) == normalize_validation_value(field, right):
         return True
     if field.endswith('充电') or field in ('NFC', '内存类型', '存储类型', '电池额定容量', '电池典型容量'):
@@ -1111,42 +1214,74 @@ def _semantic_fallback_equal(field, left, right):
 
 def scoped_values(row):
     fields = {key: row[key] for key in VALIDATION_FIELDS if not is_validation_missing(row.get(key))}
+    for key in DISPLAY_FIELDS:
+        if not is_validation_missing(row.get(key)):
+            fields['屏幕'] = merge_distinct_header_values(fields.get('屏幕'), row[key])
+    if row.get('摄像头像素明细'):
+        fields['摄像头参数'] = camera_evidence(row)
+    fields.update(video_specs(row))
     for field, kind, pattern in (('内存', '内存类型', r'LPDDR\s*\d+[A-Z]*'),
                                  ('存储', '存储类型', r'UFS\s*\d+(?:\.\d+)?|eMMC\s*[\d.]*')):
         value = str(fields.get(field, ''))
-        types = re.findall(pattern, value, re.I)
+        extra = [row.get(kind), row.get('闪存类型') if field == '存储' else None]
+        types = re.findall(pattern, '|'.join([value, *(str(t) for t in extra if t)]), re.I)
         if types:
             fields[kind] = '|'.join(sorted({v.upper().replace(' ', '') for v in types}))
-        amounts = capacity_values(value)
+        elif not is_validation_missing(row.get(kind)):
+            fields[kind] = row[kind]
+        capacity_text = value
+        if field == '内存':
+            capacity_text = re.sub(r'[(（][^()（）]*(?:版本|套装|卫星|版)[^()（）]*[)）]', '', value)
+            capacity_text = re.sub(r'(\d+\s*GB?)\s*\+\s*\d+\s*[GT]B', r'\1', capacity_text, flags=re.I)
+            capacity_text = re.sub(r'\d+\s*TB\s*(?=[^|]*版)', '', capacity_text, flags=re.I)
+        amounts = capacity_values(capacity_text)
         if amounts:
             fields[field] = '|'.join(f'{n}GB' for n in sorted(amounts))
         elif types or re.search(r'扩展|存储卡|micro.?sd', value, re.I):
             fields.pop(field, None)
-    battery = str(fields.get('电池', ''))
-    readings = re.findall(r'(?:(典型|额定|最小)(?:值|容量)?[：:\s]*)?(\d+)\s*mAh(?:[（(](典型|额定|最小)值?[)）])?', battery, re.I)
+    battery = unicodedata.normalize('NFKC', str(fields.get('电池', '')))
+    battery = re.sub(r'\([^()]*双电(?:芯|池)[^()]*\)', '', battery) if re.search(
+        r'\d+\s*mAh[^()]*\([^()]*双电(?:芯|池)', battery, re.I) else battery
+    removable = re.search(r'不可拆卸|可拆卸', battery)
+    if removable:
+        fields['电池可拆卸性'] = removable[0]
+    readings = re.findall(r'(?:(典型|额定|最小)(?:值|容量)?[:\s]*)?(\d+)\s*mAh(?:\s*\(\s*(典型|额定|最小)(?:值|容量)?\s*\))?', battery, re.I)
     if readings:
         fields.pop('电池')
         for before, value, after in readings:
             kind = before or after
             label = '电池额定容量' if kind == '额定' else '电池典型容量' if kind == '典型' else '电池最小容量' if kind else '电池'
             fields[label] = merge_distinct_header_values(fields.get(label), value + 'mAh')
-    for field in ('电池典型容量', '电池额定容量', '电池最小容量', '内存类型', '存储类型',
-                  'NFC', '机身重量', '机身厚度', '屏幕刷新率'):
-        if not is_validation_missing(row.get(field)):
-            fields[field] = str(row[field])
-    for field in ('有线充电', '无线充电', '无线反向充电', '有线反向充电', '反向充电'):
-        if is_validation_missing(row.get(field)):
+    for field in EXTRA_FIELDS:
+        if not missing_reading(field, row.get(field)):
+            fields[field] = merge_distinct_header_values(fields.get(field), str(row[field]))
+    for field in CHARGING_FIELDS:
+        if missing_reading(field, row.get(field)):
             continue
         for part in re.split(r'[,，;；|/、]', str(row[field])):
             if not part.strip():
                 continue
             label = field
-            if re.search(r'反向|反充|OTG', part, re.I):
-                label = '无线反向充电' if '无线' in part else '有线反向充电' if '有线' in part else '反向充电'
+            if re.search(r'OTG', part, re.I):
+                label = '有线反向充电'
+            elif re.search(r'反向|反充', part):
+                label = '无线反向充电' if '无线' in part else '有线反向充电' if '有线' in part else (
+                    field if '反向' in field else '反向充电')
             elif '无线' in part:
                 label = '无线充电'
             fields[label] = merge_distinct_header_values(fields.get(label), part)
     return fields
+
+
+def comparison_status(field, left, right):
+    if missing_reading(field, left) or missing_reading(field, right):
+        return '互补'
+    decision = typed_status(field, left, right)
+    if decision:
+        return decision
+    if field == '电池可拆卸性':
+        return '一致' if left == right else '冲突'
+    return '一致' if validation_value_equal(field, left, right) else '冲突'
 
 
 def field_evidence(source_rows):
@@ -1156,15 +1291,14 @@ def field_evidence(source_rows):
         values = {source: _strip_residue(str(scope[field])) for source, scope in scopes.items() if field in scope}
         if len(values) < 2:
             state = '单源' if values else '缺失'
-        elif field in ('内存', '存储') and len(set(values.values())) > 1 and any('|' in v for v in values.values()):
-            state = '待核' if set.intersection(*(capacity_values(v) for v in values.values())) else '冲突'
-        elif all(validation_value_equal(field, a, b) for a, b in combinations(values.values(), 2)):
-            state = '一致'
+        elif field in ('内存', '存储', '内存类型', '存储类型') and len(set(values.values())) > 1 and any('|' in v for v in values.values()):
+            state = '待核' if set.intersection(*(set(v.split('|')) for v in values.values())) else '冲突'
         else:
-            state = '冲突'
+            decisions = {comparison_status(field, a, b) for a, b in combinations(values.values(), 2)}
+            state = next(s for s in ('冲突', '待核', '互补', '一致') if s in decisions)
         evidence[field] = {'状态': state, '值': values}
         raw = {source: _strip_residue(str(source_rows[source][field])) for source in values
-               if field in source_rows[source] and str(source_rows[source][field]) != values[source]}
+               if field != '屏幕' and field in source_rows[source] and str(source_rows[source][field]) != values[source]}
         if raw:
             evidence[field]['原值'] = raw
     return evidence
@@ -1186,7 +1320,7 @@ def classify_source_agreement(source_rows, evidence=None):
         if item['状态'] in ('冲突', '待核'):
             detail = '; '.join(f'{name}={value}' for name, value in values.items())
             differences.append(f'{field}: {detail}')
-        elif item['状态'] == '一致':
+        elif item['状态'] == '一致' and field not in ('内存类型', '存储类型', '电池可拆卸性'):
             compared.update(combinations(values, 2))
     text = '；'.join(missing + differences) or '-'
     prefix = '三源' if len(source_rows) == 3 else '双源'
@@ -1195,6 +1329,18 @@ def classify_source_agreement(source_rows, evidence=None):
     if not compared:
         return '多源未校验', text
     return ('三源一致' if len(compared) == 3 else '双源一致'), text
+
+
+def disagreement_text(evidence):
+    remaining = []
+    for field, item in evidence.items():
+        if item['状态'] not in ('冲突', '待核') or field == '待核报价':
+            continue
+        entries = screen_disputes(item['值']) if field == '屏幕' else item['值']
+        values = '; '.join(f'{name}={v}' for name, v in entries.items())
+        pending = '（待核）' if item['状态'] == '待核' else ''
+        remaining.append(f'{field}: {values}{pending}')
+    return '；'.join(remaining) or '-'
 
 
 def model_key(row):
@@ -1484,9 +1630,13 @@ def add_derived_fields(row):
     if body_width:
         row['机身宽度'] = body_width
 
-    camera_summary = derive_camera_summary(row)
-    if camera_summary:
-        row['摄像头参数'] = camera_summary
+    summary = derive_camera_summary(row)
+    if summary:
+        prior = row.get('摄像头参数')
+        if is_missing(prior):
+            row['摄像头参数'] = summary
+        elif summary not in str(prior):
+            row['摄像头参数'] = f'{prior}；{summary}'
 
     ultrawide_zoom = derive_ultrawide_zoom(row)
     if ultrawide_zoom:
@@ -1596,13 +1746,18 @@ def set_identity(row):
             row['字段证据']['待核报价'] = {'状态': '待核', '值': pending}
         if '版本核对' not in row.setdefault('补抓字段', []):
             row['补抓字段'].insert(0, '版本核对')
+        if row.get('验证状态') in ('双源一致', '三源一致'):
+            row['验证状态'] = '多源未校验'
+        if (SOURCE_VALIDATION_ROWS_FIELD in row or is_validation_missing(row.get('交叉验证差异'))
+                or row['字段证据'].keys() & set(REPORT_FIELDS)):
+            row['交叉验证差异'] = disagreement_text(row['字段证据'])
         for record in row.get('来源记录', []):
             record['price'] = ''
 
 
 def apply_source_evidence(row, source_rows):
     evidence = field_evidence(source_rows)
-    row['验证状态'], row['交叉验证差异'] = classify_source_agreement(source_rows, evidence)
+    row['验证状态'], _ = classify_source_agreement(source_rows, evidence)
     row['字段证据'] = evidence
     row['补抓字段'] = [key for key, item in evidence.items() if item['状态'] != '一致']
     row['来源记录'] = [raw.get('_source_record') or source_record(source, raw)
@@ -1613,6 +1768,7 @@ def apply_source_evidence(row, source_rows):
     row['沿用基线'] = False
     row[SOURCE_VALIDATION_ROWS_FIELD] = source_rows
     set_identity(row)
+    row['交叉验证差异'] = disagreement_text(evidence)
     for field in ('电池额定容量', '电池典型容量', '电池最小容量', '内存类型', '存储类型'):
         if evidence.get(field, {}).get('状态') in ('单源', '一致'):
             row[field] = next(iter(evidence[field]['值'].values()))
@@ -1650,7 +1806,8 @@ def norm_rows(rows, source):
         for key, val in row.items():
             if key in ('品牌', '型号', '手机ID', '上市时间', '价格', '数据来源', '验证状态', '交叉验证差异',
                        'id', 'name', 'url', 'crawl_time', 'param_url', 'phone_id', 'brand', '_source_record',
-                       SOURCE_VALIDATION_ROWS_FIELD, '来源记录', '型号键', '版本键', '补抓字段', '字段证据', '沿用基线'):
+                       SOURCE_VALIDATION_ROWS_FIELD, '来源记录', '型号键', '版本键', '补抓字段', '字段证据', '沿用基线',
+                       '_历史核验原文', '_档案补证', '_缺损原文', '_原分源证据', '_原分源说明'):
                 continue
             unified = norm(key)
             if unified in normalized and normalized[unified] not in ('', '-'):
@@ -1660,6 +1817,11 @@ def norm_rows(rows, source):
             else:
                 normalized[unified] = clean_spec_value(unified, val)
 
+        pixels = camera_summary(row)
+        if pixels:
+            normalized['摄像头像素明细'] = pixels
+        if not is_validation_missing(row.get('摄像头总数')):
+            normalized['摄像头总数'] = clean_value(row['摄像头总数'])
         add_derived_fields(normalized)
         if normalize_cnmo_price(normalized.get('参考报价')):
             normalized['价格'] = normalized['参考报价']

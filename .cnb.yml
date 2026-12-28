@@ -203,7 +203,7 @@ main:
             DATE=$(basename "$CANDIDATE_JSON" .json)
             DATE=${DATE#merged_phones_}
             echo "export MERGE_DATE=$DATE" > /tmp/cnb-date
-            python scripts/preserve_publish_baseline.py \
+            python scripts/preserve_publish_baseline.py --recover-archive \
               /tmp/phones-pages-baseline.json "$CANDIDATE_JSON" "$CANDIDATE_CSV"
             ROWS=$(python -c "import json; print(len(json.load(open('$CANDIDATE_JSON', encoding='utf-8'))))")
             if [ "$ROWS" -lt 10 ]; then
@@ -603,7 +603,7 @@ main:
             DATE=$(basename "$CANDIDATE_JSON" .json)
             DATE=${DATE#merged_phones_}
             echo "export MERGE_DATE=$DATE" > /tmp/cnb-date
-            python scripts/preserve_publish_baseline.py \
+            python scripts/preserve_publish_baseline.py --recover-archive \
               /tmp/phones-pages-baseline.json "$CANDIDATE_JSON" "$CANDIDATE_CSV"
             ROWS=$(python -c "import json; print(len(json.load(open('$CANDIDATE_JSON', encoding='utf-8'))))")
             if [ "$ROWS" -lt 10 ]; then

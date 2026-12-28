@@ -28,10 +28,12 @@ from verify_publish_superset import (
     identity_key, identity_keys, is_below_min_publish_year, is_model_level_row,
     is_shanzhai_brand, load_rows, model_level_key, spu_config_key, verify_superset,
 )
+from phone_history import reassess
+from phone_archive import Archive
 
 
 def preserve_baseline(
-    baseline: list[dict[str, Any]], candidate: list[dict[str, Any]]
+    baseline: list[dict[str, Any]], candidate: list[dict[str, Any]], *, archive=None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     def coverage(row):
         return spu_config_key(row) or model_level_key(row) or identity_key(row)
@@ -99,9 +101,6 @@ def preserve_baseline(
             derived = derive_brand_from_name(str(row.get("型号") or ""))
             if derived:
                 row["品牌"] = normalize_brand(derived)
-        # 存量行差异文本也做源站残留清洗（差异文本曾用原始值输出，残留残留页面）
-        if "交叉验证差异" in row and row["交叉验证差异"] not in (None, "-"):
-            row["交叉验证差异"] = _strip_residue(str(row["交叉验证差异"]))
         row["沿用基线"] = index >= len(candidate) or row.get("沿用基线") is True
         sources = [v for v in str(row.get("数据来源") or "").split("+") if v]
         if not isinstance(row.get("字段证据"), dict):
@@ -118,6 +117,9 @@ def preserve_baseline(
         else:
             row["来源记录"] = [source_record(source, row if len(sources) == 1 else {}) for source in sources]
         set_identity(row)
+        reassess(row, archive)
+        if row.get("交叉验证差异") not in (None, "-"):
+            row["交叉验证差异"] = _strip_residue(str(row["交叉验证差异"]))
     return merged, [identity_key(row) for row in missing_rows]
 
 
@@ -142,12 +144,13 @@ def main() -> int:
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate_json", type=Path)
     parser.add_argument("candidate_csv", type=Path)
+    parser.add_argument("--recover-archive", action="store_true")
     args = parser.parse_args()
 
     try:
         baseline = load_rows(args.baseline)
         candidate = load_rows(args.candidate_json)
-        merged, missing = preserve_baseline(baseline, candidate)
+        merged, missing = preserve_baseline(baseline, candidate, archive=Archive() if args.recover_archive else None)
         # 始终回写：即使没有缺失行，pre-pass 也可能合并了基线关联 ID 到候选行
         write_json(args.candidate_json, merged)
         write_csv(args.candidate_csv, merged)
