@@ -662,6 +662,21 @@ class PhonePriorityAndDedupTests(unittest.TestCase):
         self.assertNotIn("123", test_progress["processed_phones"])
         self.assertNotIn("123", test_progress["crawled_phones"])
 
+    def test_pconline_parameter_fallback_is_a_timestamped_batch_observation(self):
+        from phone_batch import FORMAT, validate_rows
+        from datetime import datetime, timezone
+        tag = datetime.now(timezone.utc).strftime(FORMAT)
+        page = FakeSession(FakeResponse('<table><tr><th>上市时间</th><td>2026年1月</td></tr></table>'))
+        with mock.patch.object(pconline, "human_delay", return_value=None):
+            detail = pconline.crawl_detail_page(FakeSession(FakeResponse("", 503)), "123", "oppo")
+            params = pconline.crawl_param_page(page, "123", "oppo")
+            empty = pconline.crawl_param_page(FakeSession(FakeResponse("<table></table>")), "123", "oppo")
+        self.assertIsNone(detail)
+        self.assertEqual(empty, {})
+        self.assertEqual(params["param_url"], page.urls[0])
+        row = pconline.normalize_phone_fields({"id": "123", "name": "测试手机", "source": "太平洋电脑网", **params})
+        validate_rows("pconline", [row], tag, "debug")
+
     def test_pconline_parameter_page_can_complete_semantically_thin_detail(self):
         candidate = {
             "id": "123",

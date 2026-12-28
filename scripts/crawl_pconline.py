@@ -610,6 +610,8 @@ def crawl_param_page(session: requests.Session, phone_id: str, brand: str = '') 
                             params[key] = value
         
         logger.info(f"提取 {len(params)} 个参数")
+        if params:
+            params.update(param_url=url, crawl_time=datetime.now().astimezone().isoformat())
         return params
         
     except Exception as e:
