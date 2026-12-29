@@ -30,12 +30,18 @@ const selected = new Set(getFilteredRows());
 const groups = groupRowsByModel([...selected]);
 assert.equal(groups.reduce((n,g) => n + g.rows.length,0),selected.size,"默认筛选或型号分组异常");
 assert.equal(state.rangeFilters.width?.max,"71");
-for (const id of ["magnetic_wireless_charging","nfc","ultrasonic_only"]) assert.equal(state.featureFilters[id],true);
+for (const id of ["wireless_charging","nfc","ultrasonic_only"]) assert.equal(state.featureFilters[id],true);
+assert.ok(!state.featureFilters.magnetic_wireless_charging);
 const core = context.window.PhoneCore;
-const sample = {机身宽度:"71 mm", 无线充电:"磁吸无线充电", NFC:"支持", 指纹识别:"屏下超声波指纹"};
-for (const change of [{}, {机身宽度:"71.1 mm"}, {无线充电:"支持 Qi2 Ready"}, {NFC:"不支持"}, {指纹识别:"屏下光学指纹"}]) {
+const sample = {机身宽度:"71 mm", 无线充电:"66W", NFC:"支持", 指纹识别:"屏下超声波指纹"};
+for (const change of [{}, {机身宽度:"71.1 mm"}, {无线充电:"仅支持无线反充"}, {NFC:"不支持"}, {指纹识别:"屏下光学指纹"}]) {
   const [probe] = core.prepareRows([{...sample,...change}],config);
   assert.equal(core.matchesFilters(probe,config,state),!Object.keys(change).length,"默认条件边界错误");
+}
+state.featureFilters.magnetic_wireless_charging = true;
+for (const [wireless,expected] of [["66W",false],["支持 Qi2 Ready",false],["磁吸无线充电",true]]) {
+  const [probe] = core.prepareRows([{...sample,无线充电:wireless}],config);
+  assert.equal(core.matchesFilters(probe,config,state),expected,"磁吸子项筛选错误");
 }
 state.rangeFilters = {};
 state.featureFilters = {};

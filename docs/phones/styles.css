@@ -725,6 +725,9 @@ tbody tr td.cell-selected { background: #c0e9ed; box-shadow: inset 0 0 0 1px var
 .center-condition-options { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; font-size: 13px; }
 .center-condition-item, .enum-filter { min-height: 40px; max-width: 100%; border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; background: var(--surface-soft); }
 .center-condition-item { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.center-condition-item.condition-parent { flex-direction: column; align-items: flex-start; gap: 4px; }
+.center-condition-item.condition-child { min-height: 0; margin-left: 6px; padding: 3px 0 2px 12px; border: 0; border-left: 2px solid var(--border); border-radius: 0; font-size: 12px; }
+.condition-child:has(input:disabled) { color: var(--muted); }
 .enum-filter summary { line-height: 24px; overflow-wrap: anywhere; cursor: pointer; }
 .enum-filter[open] { flex-basis: 100%; }
 .enum-filter input[type=search] { width: min(100%, 280px); padding: 6px; border: 1px solid var(--border); }

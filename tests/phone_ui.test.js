@@ -50,7 +50,7 @@ async function load() {
       字段证据:{电池:{状态:"冲突", 值:{CNMO:"5000mAh", 中关村在线:"5200mAh"}}},
       来源记录:[{source:"CNMO",url:"https://www.cnmo.com/1"}, {source:"中关村在线",url:"javascript:alert(1)"}]},
     {...common, 型号:"甲 A (12GB/512GB)", 版本键:"A|12+512", 屏幕:"OLED|90Hz", 处理器:"联发科 天玑 9400", 销售状态:"在售"},
-    {...common, 型号:"甲 A", 屏幕:"OLED", 处理器:"苹果 A18", 销售状态:"停售"},
+    {...common, 型号:"甲 A", 屏幕:"OLED", 处理器:"苹果 A18", 销售状态:"停售", 无线充电:"50W"},
     {...common, 型号:"乙 B", 屏幕:"OLED", 品牌:"乙", 机身重量:"211g", 机身宽度:"72mm", 处理器:"天玑9400"},
   ];
   const data = {
@@ -72,6 +72,40 @@ async function load() {
   }
   return {get, document, select};
 }
+
+test("无线充电默认开启，磁吸仅在父项开启时可选，清空与恢复联动", async () => {
+  const {get} = await load();
+  const box = id => get("coreConditionList").find(el => el.dataset.conditionId === id);
+  const parent = "wireless_charging", child = "magnetic_wireless_charging";
+  function toggle(id, checked) {
+    const input = box(id);
+    input.checked = checked;
+    get("centerFilters").emit("change", input);
+  }
+  assert.equal(box(parent).checked,true);
+  assert.equal(box(child).checked,false);
+  assert.equal(box(child).disabled,false);
+  assert.equal(box(child).parentNode.parentNode.parentNode,box(parent).parentNode.parentNode);
+  assert.equal(get("visibleCount").textContent,"3");
+  toggle(child,true);
+  assert.equal(get("visibleCount").textContent,"2");
+  toggle(parent,false);
+  assert.equal(box(child).disabled,true);
+  assert.equal(box(child).checked,false);
+  toggle(parent,true);
+  assert.equal(box(child).checked,false);
+  toggle(child,true);
+  get("selectedTags").emit("click",{dataset:{conditionId:parent}});
+  assert.equal(box(child).checked,false);
+  assert.equal(box(child).disabled,true);
+  get("centerFilters").emit("click",{dataset:{scope:"core",action:"restore"}});
+  assert.ok(box(parent).checked && !box(child).checked && !box(child).disabled);
+  toggle(child,true);
+  get("centerFilters").emit("click",{dataset:{scope:"core",action:"clear"}});
+  assert.ok(!box(parent).checked && !box(child).checked && box(child).disabled);
+  get("resetFilters").click();
+  assert.ok(box(parent).checked && !box(child).checked && !box(child).disabled);
+});
 
 test("型号、版本、冲突证据与逐源报价互不混淆", async () => {
   const {get} = await load();

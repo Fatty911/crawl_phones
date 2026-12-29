@@ -74,12 +74,34 @@ assert.equal(suspect.字段证据.待核报价.值.价格,"4599");
 assert.equal(core.sources(suspect)[0].price,"");
 assert.equal(core.sources({来源记录:[{url:"javascript:alert(0)"}]})[0].url,"");
 assert.deepEqual(published.centerConditionGroups.map(g=>g.conditionIds),[
-  ["width","magnetic_wireless_charging","nfc"],["chip","weight","ultrasonic_only"]
+  ["width","wireless_charging","magnetic_wireless_charging","nfc"],["chip","weight","ultrasonic_only"]
 ]);
 const prepared = row => core.prepareRows([row],published)[0];
 const testFeature = (id, row) => core.matchesFilters(prepared(row),published,{featureFilters:{[id]:true}});
+assert.equal(published.conditions.find(item=>item.id==="magnetic_wireless_charging").parentId,"wireless_charging");
+for (const row of [{无线充电:"支持"}, {无线充电:"66W"}, {无线充电:"15W Qi无线充电"},
+  {充电:"支持50W无线快充（需另购无线充电器）"}, {充电:"支持无线充电，无线充电器另购"},
+  {充电:"仅支持无线充电"}, {充电:"有线快充未确认，50W无线快充"},
+  {充电:"支持无线充电，充电器可选配"}, {充电:"支持无线充电且充电器另购"},
+  {无线充电:"50W快充"}, {无线充电:"最高支持 50W 闪充"}, {充电:"无线充电（充电器需另购）"},
+  {充电:"有线快充未确认且支持50W无线快充"}, {充电:"有线快充未确认并支持50W无线快充"},
+  {充电:"80W有线快充，50W无线快充，10W无线反向充电"}, {快充:"80W有线+50W无线"},
+  {快充:"常温 120W 有线秒充 / 50W 无线秒充/ 10W 无线反充"}]) {
+  assert.equal(testFeature("wireless_charging",row),true,JSON.stringify(row));
+  assert.equal(testFeature("magnetic_wireless_charging",row),false,JSON.stringify(row));
+}
+for (const row of [{}, {有线充电:"90W"}, {充电:"90W有线快充，27W无线反向充电"},
+  {充电:"支持无线充电，但仅Pro版"}, {充电:"无线充电未确认"}, {充电:"无线充电器另购"},
+  {充电:"支持无线充电（仅限Pro版，需另购充电器）"}, {无线充电:"无线充电不可用"},
+  {无线充电:"无线充电不能用"}, {充电:"无线充电（不支持）"}, {无线充电:"无线充电器可选配"},
+  {无线充电:"待确认"}, {充电:"支持无线充电，但仅部分机型提供"},
+  {无线反向充电:"支持"}, {无线充电:"不支持",充电:"无线快充"}, {无线充电:"0W"},
+  {充电:"80W有线快充，80W无线快充（仅12GB+512GB版）"}]) {
+  assert.equal(testFeature("wireless_charging",row),false,JSON.stringify(row));
+}
 for (const row of [{型号:"谷歌Pixel 10 Pro XL(256GB)"},{型号:"HMD Skyline"},{型号:"苹果iPhone 17e"},
     {无线充电:"支持磁吸无线充电"},{无线充电:"15W MagSafe 无线充电"}]) {
+  assert.equal(testFeature("wireless_charging",row),true,JSON.stringify(row));
   assert.equal(testFeature("magnetic_wireless_charging",row),true,JSON.stringify(row));
 }
 for (const row of [{型号:"Pixel 10a"},{型号:"苹果iPhone 16e"},{无线充电:"支持 Qi2"},

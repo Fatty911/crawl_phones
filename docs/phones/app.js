@@ -953,6 +953,15 @@
     els.tableMode.className = center ? "segment" : "segment active";
   }
 
+  function removeCondition(filters, id) {
+    delete filters.enumFilters[id];
+    delete filters.rangeFilters[id];
+    delete filters.featureFilters[id];
+    state.config.conditions.forEach(function (item) {
+      if (item.parentId === id) delete filters.featureFilters[item.id];
+    });
+  }
+
   function resetGroup(scope, restore) {
     var core = new Set((state.config.centerConditionGroups || []).filter(function (group) {
       return group.core;
@@ -994,8 +1003,15 @@
       options.className = "center-condition-options";
       (group.conditionIds || []).forEach(function (conditionId) {
         var condition = conditions.find(function (item) { return item.id === conditionId; });
-        if (!condition) { return; }
-        options.appendChild(buildCenterConditionItem(condition));
+        if (!condition || condition.parentId) { return; }
+        var item = buildCenterConditionItem(condition);
+        conditions.filter(function (child) { return child.parentId === condition.id; }).forEach(function (child) {
+          item.classList.add("condition-parent");
+          item.setAttribute("role", "group");
+          item.setAttribute("aria-label", condition.label);
+          item.appendChild(buildCenterConditionItem(child));
+        });
+        options.appendChild(item);
       });
       wrapper.appendChild(options);
       (group.core ? els.coreConditionList : els.centerConditionList).appendChild(wrapper);
@@ -1048,6 +1064,10 @@
     input.type = "checkbox";
     input.dataset.conditionId = condition.id;
     input.checked = condition.type === "feature" ? Boolean(state.featureFilters[condition.id]) : Boolean(state.rangeFilters[condition.id]);
+    if (condition.parentId) {
+      wrapper.classList.add("condition-child");
+      input.disabled = !state.featureFilters[condition.parentId];
+    }
     label.appendChild(input);
     label.appendChild(document.createTextNode(condition.label + (condition.unit ? " (" + condition.unit + ")" : "")));
     wrapper.appendChild(label);
@@ -1186,9 +1206,9 @@
     block.appendChild(message);
     state.config.conditions.forEach(function (condition) {
       if (!conditionFilter(condition)) return;
-      var key = condition.type === "feature" ? "featureFilters" : condition.type === "enum" ? "enumFilters" : "rangeFilters";
-      var filters = {...state, [key]:{...state[key]}};
-      delete filters[key][condition.id];
+      var filters = {rangeFilters:{...state.rangeFilters}, enumFilters:{...state.enumFilters},
+        featureFilters:{...state.featureFilters}, columnFilters:state.columnFilters};
+      removeCondition(filters, condition.id);
       var options = groupRowsByModel(getFilteredRows(filters));
       if (!options.length) return;
       var button = document.createElement("button");
@@ -1196,7 +1216,7 @@
       button.className = "text-button";
       button.textContent = "取消" + condition.label + " · " + options.length + " 个型号";
       button.addEventListener("click", function () {
-        delete state[key][condition.id];
+        removeCondition(state, condition.id);
         state.page = 1;
         renderEverything();
       });
@@ -1412,6 +1432,9 @@
     state.rangeFilters = snapshot.rangeFilters || {};
     state.enumFilters = snapshot.enumFilters || {};
     state.featureFilters = snapshot.featureFilters || {};
+    state.config.conditions.forEach(function (item) {
+      if (item.parentId && state.featureFilters[item.id]) state.featureFilters[item.parentId] = true;
+    });
     state.sortField = snapshot.sortField || "";
     state.sortDir = snapshot.sortDir || "asc";
     state.sortLevels = Array.isArray(snapshot.sortLevels) ? snapshot.sortLevels : [];
@@ -1668,9 +1691,7 @@
     els.selectedTags.addEventListener("click", function (event) {
       var id = event.target.dataset.conditionId;
       if (!id) { return; }
-      delete state.enumFilters[id];
-      delete state.rangeFilters[id];
-      delete state.featureFilters[id];
+      removeCondition(state, id);
       state.page = 1;
       renderEverything();
     });
@@ -1703,8 +1724,9 @@
         if (event.target.checked) { state.rangeFilters[condition.id] = { min: condition.defaultMin || "", max: condition.defaultMax || "" }; }
         else { delete state.rangeFilters[condition.id]; }
       } else {
-        state.featureFilters[condition.id] = event.target.checked;
-        if (!event.target.checked) { delete state.featureFilters[condition.id]; }
+        if (condition.parentId && !state.featureFilters[condition.parentId]) return;
+        if (event.target.checked) { state.featureFilters[condition.id] = true; }
+        else { removeCondition(state, condition.id); }
       }
       state.page = 1; state.cardLimit = 24; renderConditions(); renderCenterFilters(); renderResultsOnly();
     });

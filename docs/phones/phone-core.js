@@ -371,8 +371,31 @@
     if (Array.isArray(info?.prices)) entries.push(...info.prices);
     return entries.map(item => ({...item, url:/^https:\/\/[a-z0-9.-]+\/[^\s]*$/i.test(item.url) ? item.url : ""}));
   }
+  function wirelessCharging(row) {
+    const proof = row._magnetic ?? magnetic(row);
+    let supported = Boolean(proof?.startsWith("https://"));
+    const wireless = /无线(?:快|闪|秒|超)?充|[W瓦]\s*无线$|(?:Qi(?:2(?:\.\d+)?)?|MagSafe|Pixelsnap)\b/i;
+    const restricted = /选配|部分|仅限|仅.*(?:版|机型|GB|TB)|限.*版本|需.*接收|待确认|未确认|待核|未知|不确定|未说明|待定|暂无|不详|未公布|未披露|未明确|尚不清楚/i;
+    const negative = /不含无线|未支持|无法|不可用|不能|不具备|未配备|无此功能|不提供|不兼容|无此项|(?:^|[^\d.])0(?:\.0+)?\s*[W瓦]/i;
+    for (const key of ["无线充电", "充电", "充电方式", "快充", "快充协议"]) {
+      const direct = key === "无线充电";
+      const text = clean(row[key]).replace(/但是?|同时|以及|并且?|且|而|[()，,。;、+/和及]/g, "|");
+      const claims = parts(text).filter(part => !/反向|反充|OTG/i.test(part))
+        .filter(part => !/有线/.test(part) || /无线/.test(part))
+        .filter(part => !/充电器|充电板|保护壳/.test(part) || /无线(?:快|闪|秒|超)?充(?:电)?(?:需|须|另购)/.test(part));
+      if (!direct && !claims.some(part => wireless.test(part))) continue;
+      if (claims.some(part => denied(part) || negative.test(part) || restricted.test(part))) return false;
+      if (claims.some(part => wireless.test(part) || (direct &&
+          /^(?:支持|是|有|●|√|true|(?:支持|最大|最高|可达|\s)*[1-9]\d*(?:\.\d+)?(?:\s*[W瓦]\s*(?:快充|闪充|秒充|充电|超充)?)?)$/i.test(part)))) {
+        supported = true;
+      }
+    }
+    return supported || Boolean(proof && !/充电器|充电板|保护壳/.test([row.无线充电,row.充电,row.充电方式,row.快充协议].join("|")));
+  }
+
   function feature(row, condition) {
     if (condition.id === "nfc") return row._nfc ?? hasNfc(row);
+    if (condition.id === "wireless_charging") return wirelessCharging(row);
     if (condition.id === "magnetic_wireless_charging") return Boolean(row._magnetic ?? magnetic(row));
     if (condition.id === "ultrasonic_only") return (row._finger || fingerprint(row)).allowed;
     const states = [];

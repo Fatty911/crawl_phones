@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "defaultDataset": "latest",
   "hiddenByDefault": ["数据来源", "source"],
   "dropIfUniformPositive": [],
@@ -38,14 +38,15 @@
   ],
   "conditions": [
     {"id": "width", "label": "机身宽度", "type": "range", "field": "机身宽度", "unit": "mm", "defaultEnabled": true, "defaultMax": "71"},
-    {"id": "magnetic_wireless_charging", "label": "磁吸无线充电", "type": "feature", "field": "磁吸无线充电", "defaultEnabled": true},
+    {"id": "wireless_charging", "label": "无线充电", "type": "feature", "field": "无线充电", "defaultEnabled": true},
+    {"id": "magnetic_wireless_charging", "label": "磁吸无线充电", "type": "feature", "field": "磁吸无线充电", "parentId": "wireless_charging", "defaultEnabled": false},
     {"id": "nfc", "label": "NFC", "type": "feature", "field": "NFC", "defaultEnabled": true},
     {"id": "chip", "label": "处理器型号", "type": "enum", "field": "处理器型号"},
     {"id": "weight", "label": "机身重量", "type": "range", "field": "机身重量", "unit": "g"},
     {"id": "ultrasonic_only", "label": "屏下指纹机型屏蔽非超声波", "type": "feature", "field": "指纹类型", "defaultEnabled": true}
   ],
   "centerConditionGroups": [
-    {"id": "core", "label": "核心条件", "core": true, "conditionIds": ["width", "magnetic_wireless_charging", "nfc"]},
+    {"id": "core", "label": "核心条件", "core": true, "conditionIds": ["width", "wireless_charging", "magnetic_wireless_charging", "nfc"]},
     {"id": "common", "label": "常见条件", "conditionIds": ["chip", "weight", "ultrasonic_only"]}
   ]
 }
