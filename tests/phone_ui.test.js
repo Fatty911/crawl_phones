@@ -43,14 +43,15 @@ async function load() {
     createDocumentFragment: () => new Element("fragment"),
   });
   const window = Object.assign(new Element("window"), {getSelection: () => ({isCollapsed:true, removeAllRanges() {}})});
-  const common = {品牌:"甲", 上市时间:String(new Date().getUTCFullYear()), 数据来源:"CNMO", 验证状态:"单源"};
+  const common = {品牌:"甲", 上市时间:String(new Date().getUTCFullYear()), 数据来源:"CNMO", 验证状态:"单源",
+    机身宽度:"71mm", 无线充电:"磁吸无线充电", NFC:"支持", 处理器:"骁龙8 Gen3"};
   const rows = [
     {...common, 型号:"甲 A (8GB/128GB)", 版本键:"A|8+128", 屏幕:"LCD|120Hz", 销售状态:"在售", 数据来源:"中关村在线+CNMO", 验证状态:"双源差异",
       字段证据:{电池:{状态:"冲突", 值:{CNMO:"5000mAh", 中关村在线:"5200mAh"}}},
       来源记录:[{source:"CNMO",url:"https://www.cnmo.com/1"}, {source:"中关村在线",url:"javascript:alert(1)"}]},
-    {...common, 型号:"甲 A (12GB/512GB)", 版本键:"A|12+512", 屏幕:"OLED|90Hz", 销售状态:"在售"},
-    {...common, 型号:"甲 A", 屏幕:"OLED", 销售状态:"停售"},
-    {...common, 型号:"乙 B", 屏幕:"OLED", 品牌:"乙", 机身重量:"211g"},
+    {...common, 型号:"甲 A (12GB/512GB)", 版本键:"A|12+512", 屏幕:"OLED|90Hz", 处理器:"联发科 天玑 9400", 销售状态:"在售"},
+    {...common, 型号:"甲 A", 屏幕:"OLED", 处理器:"苹果 A18", 销售状态:"停售"},
+    {...common, 型号:"乙 B", 屏幕:"OLED", 品牌:"乙", 机身重量:"211g", 机身宽度:"72mm", 处理器:"天玑9400"},
   ];
   const data = {
     "filter_conditions.json": JSON.parse(read("filter_conditions.json")),
@@ -64,7 +65,7 @@ async function load() {
   await new Promise(resolve => setImmediate(resolve));
   function select(id, value) {
     const item = get("centerFilters");
-    const input = get(id === "sale" ? "coreConditionList" : "centerConditionList")
+    const input = get("centerConditionList")
       .find(el => el.dataset.conditionId === id && el.value === value);
     input.checked = true;
     item.emit("change", input);
@@ -74,7 +75,7 @@ async function load() {
 
 test("型号、版本、冲突证据与逐源报价互不混淆", async () => {
   const {get} = await load();
-  assert.equal(get("centerVisibleCount").textContent, "2");
+  assert.equal(get("centerVisibleCount").textContent, "1");
   assert.equal(get("versionCount").textContent, "2");
   assert.equal(get("verifiedCount").textContent, "0");
   assert.equal(get("conflictCount").textContent, "1");
@@ -85,26 +86,28 @@ test("型号、版本、冲突证据与逐源报价互不混淆", async () => {
   assert.ok(!cards.find(el => el.href?.startsWith("javascript:")));
 });
 
-test("枚举取并集、不同字段取交集，清空常见条件保留销售范围", async () => {
+test("处理器枚举取并集、不同字段取交集，清空常见条件保留宽度限制", async () => {
   const {get, select} = await load();
-  select("sale", "在售");
-  select("panel", "OLED");
+  select("chip", "天玑 9400");
   assert.equal(get("visibleCount").textContent, "1");
-  select("panel", "LCD");
+  select("chip", "骁龙 8 Gen3");
   assert.equal(get("visibleCount").textContent, "2");
   get("tableMode").click();
-  assert.match(get("tableHead").textContent, /屏幕材质/);
+  assert.match(get("tableHead").textContent, /处理器型号/);
   assert.doesNotMatch(get("tableHead").textContent, /机身重量|字段证据|版本键|_spec/);
   get("centerFilters").emit("click", {dataset:{scope:"common",action:"clear"}});
-  assert.equal(get("visibleCount").textContent, "2");
-  assert.doesNotMatch(get("tableHead").textContent, /屏幕材质/);
-  get("mobileRestoreDefaults").click();
+  assert.equal(get("visibleCount").textContent, "3");
+  get("centerFilters").emit("click", {dataset:{scope:"core",action:"clear"}});
   assert.equal(get("visibleCount").textContent, "4");
   assert.match(get("tableHead").textContent, /机身重量/);
+  get("mobileRestoreDefaults").click();
+  assert.equal(get("visibleCount").textContent, "3");
+  assert.ok(get("centerConditionList").find(el => el.dataset.conditionId === "ultrasonic_only").checked);
 });
 
 test("字段不包含、多选、矩形复制和取消", async () => {
   const {get, document} = await load();
+  get("centerFilters").emit("click", {dataset:{scope:"core",action:"clear"}});
   get("tableMode").click();
   get("fieldSelect").value = "品牌";
   get("fieldOperator").value = "notContains";

@@ -1,0 +1,12 @@
+[
+  {"id":"price","label":"价格","type":"range","field":"价格","unit":"元","defaultMin":"0","defaultMax":"10000"},
+  {"id":"battery","label":"电池容量","type":"range","field":"电池","unit":"mAh","defaultMin":"3000","defaultMax":"8000"},
+  {"id":"memory","label":"运行内存","type":"range","field":"内存","unit":"GB","defaultMin":"4","defaultMax":"24"},
+  {"id":"storage","label":"机身存储","type":"range","field":"存储","unit":"GB","defaultMin":"64","defaultMax":"1024"},
+  {"id":"wireless_charging","label":"无线充电","type":"feature","fields":["无线充电"],"keywords":["无线充电","无线快充","无线闪充","无线秒充","MagSafe"]},
+  {"id":"reverse_wireless","label":"无线反充","type":"feature","fields":["无线反向充电","无线反充","无线充电"],"keywords":["无线反充","无线反向充电","反向无线充电"]},
+  {"id":"sale","label":"销售状态","type":"enum","field":"销售状态","options":["在售","停售","未上市","未知"]},
+  {"id":"panel","label":"屏幕材质","type":"enum","field":"屏幕材质"},
+  {"id":"wireless_watts","label":"无线充电","type":"range","field":"无线充电","unit":"W"},
+  {"id":"fast_charging","label":"标注快充或有线≥20W","type":"feature","fields":["有线充电","快充协议","充电"],"keywords":["快充","闪充","超级充电"],"requireKeyword":true,"minWatts":20}
+]

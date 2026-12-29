@@ -28,15 +28,6 @@
     }
   ];
 
-  var DEFAULT_RANGE_FILTERS = {
-    price: { min: "", max: "" }
-  };
-  var DEFAULT_FEATURE_FILTERS = {
-    nfc: true,
-    face_id: true,
-    fingerprint: true
-  };
-
   var fallbackConfig = {
     defaultDataset: "latest",
     hiddenByDefault: ["数据来源"],
@@ -54,8 +45,8 @@
     resultColumns: [],
     enumFilters: {},
     columnFilters: {},
-    rangeFilters: Object.assign({}, DEFAULT_RANGE_FILTERS),
-    featureFilters: Object.assign({}, DEFAULT_FEATURE_FILTERS),
+    rangeFilters: {},
+    featureFilters: {},
     search: "",
     brand: "",
     series: "",
@@ -526,7 +517,7 @@
     }
   }
 
-  function getFilteredRows() {
+  function getFilteredRows(filters) {
     var rows = state.rows.filter(function (row) { return PhoneCore.inWindow(row); });
 
     var search = normalizeText(state.search);
@@ -549,7 +540,7 @@
       });
     }
 
-    rows = rows.filter(function (row) { return PhoneCore.matchesFilters(row, state.config, state); });
+    rows = rows.filter(function (row) { return PhoneCore.matchesFilters(row, state.config, filters || state); });
 
     return sortRows(rows);
   }
@@ -994,9 +985,11 @@
     groups.forEach(function (group) {
       var wrapper = document.createElement("section");
       wrapper.className = "center-condition-group";
-      var title = document.createElement("h4");
-      title.textContent = group.label;
-      wrapper.appendChild(title);
+      if (group.label !== (group.core ? "核心条件" : "常见条件")) {
+        var title = document.createElement("h4");
+        title.textContent = group.label;
+        wrapper.appendChild(title);
+      }
       var options = document.createElement("div");
       options.className = "center-condition-options";
       (group.conditionIds || []).forEach(function (conditionId) {
@@ -1071,8 +1064,7 @@
         rangeInput.dataset.conditionId = condition.id;
         rangeInput.dataset.side = side;
         var active = state.rangeFilters[condition.id] || {};
-        var defaultKey = side === "min" ? "defaultMin" : "defaultMax";
-        rangeInput.value = active[side] != null ? active[side] : (condition[defaultKey] != null ? condition[defaultKey] : "");
+        rangeInput.value = active[side] ?? "";
         rangeInputs.appendChild(rangeInput);
       });
       wrapper.appendChild(rangeInputs);
@@ -1096,7 +1088,7 @@
     if (filter.min !== "" && filter.min != null) {
       parts.push("≥" + filter.min);
     }
-    return condition.label + (parts.length ? " " + parts.join(" ") : "");
+    return condition.label + (parts.length ? " " + parts.join(" ") + " " + condition.unit : "");
   }
 
   function renderSelectedTags() {
@@ -1186,9 +1178,40 @@
     }
   }
 
+  function showAlternatives() {
+    var block = document.createElement("section");
+    block.className = "filter-alternatives";
+    var message = document.createElement("p");
+    message.textContent = "暂无同时满足这些条件的手机。未确认的规格不计入匹配。";
+    block.appendChild(message);
+    state.config.conditions.forEach(function (condition) {
+      if (!conditionFilter(condition)) return;
+      var key = condition.type === "feature" ? "featureFilters" : condition.type === "enum" ? "enumFilters" : "rangeFilters";
+      var filters = {...state, [key]:{...state[key]}};
+      delete filters[key][condition.id];
+      var options = groupRowsByModel(getFilteredRows(filters));
+      if (!options.length) return;
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = "text-button";
+      button.textContent = "取消" + condition.label + " · " + options.length + " 个型号";
+      button.addEventListener("click", function () {
+        delete state[key][condition.id];
+        state.page = 1;
+        renderEverything();
+      });
+      block.appendChild(button);
+      var preview = document.createElement("span");
+      preview.textContent = options.slice(0, 3).map(function (group) { return group.name; }).join("、") +
+        (options.length > 3 ? " 等" : "");
+      block.appendChild(preview);
+    });
+    els.cardList.appendChild(block);
+  }
+
   function renderCards(groups, active) {
     els.cardList.textContent = "";
-    if (!groups.length) { els.cardList.textContent = "没有匹配的手机，请调整筛选条件。"; }
+    if (!groups.length) showAlternatives();
     groups.slice(0, state.cardLimit).forEach(function (group, index) {
       var card = document.createElement("article");
       card.className = "series-card";
@@ -1220,7 +1243,8 @@
       var meta = document.createElement("div");
       meta.className = "card-meta";
       var metaRow = modelRows[0] || group.rows.find(function (row) { return !row["版本核对"]; }) || group.representative;
-      var fields = Array.from(new Set(["最新报价", "报价日期", "价格", "电商最低报价", ...active, "处理器", "电池"]));
+      var fields = Array.from(new Set(["最新报价", "报价日期", "价格", "电商最低报价", ...active,
+        "机身宽度", "机身重量", "处理器型号", "电池", "官网核验"]));
       appendCardMeta(meta, metaRow, fields);
       card.appendChild(meta);
 

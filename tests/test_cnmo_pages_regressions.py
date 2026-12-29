@@ -117,7 +117,7 @@ const staleManifest = {
 };
 function fetch(url) {
   const payload = url.includes("manifest") ? staleManifest : url.includes("filter_conditions") ?
-    JSON.parse(fs.readFileSync("docs/phones/filter_conditions.json", "utf8")) : rows;
+    {...JSON.parse(fs.readFileSync("docs/phones/filter_conditions.json", "utf8")), conditions: []} : rows;
   return Promise.resolve({ok: true, json: () => Promise.resolve(payload)});
 }
 const window = { addEventListener() {} };

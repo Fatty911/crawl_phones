@@ -12,6 +12,7 @@
   const isPrice = field => /^(价格|最新报价|首发价|上市价格|参考报价|电商最低报价)$/.test(field);
   const units = {
     "电池": /(\d+(?:\.\d+)?)\s*mAh/gi, "机身重量": /(\d+(?:\.\d+)?)\s*(?:g\b|克)/gi,
+    "机身宽度": /(\d+(?:\.\d+)?)\s*(?:mm\b|毫米)/gi,
     "屏幕尺寸": /(\d+(?:\.\d+)?)\s*(?:英寸|吋|")/g, "屏幕刷新率": /(\d+(?:\.\d+)?)\s*Hz/gi,
     "机身厚度": /(\d+(?:\.\d+)?)\s*mm/gi, "屏幕亮度": /(\d+(?:\.\d+)?)\s*(?:nit|尼特)/gi,
     "有线充电": /(\d+(?:\.\d+)?)\s*[wW瓦]/g, "无线充电": /(\d+(?:\.\d+)?)\s*[wW瓦]/g
@@ -69,6 +70,13 @@
   }
   function readings(row, field) {
     const raw = clean(row[field]);
+    if (field === "机身宽度" || field === "机身重量") {
+      if (/^(?:约\s*)?\d+(\.\d+)?$/.test(raw)) {
+        const n = Number(raw.replace(/^约\s*/, ""));
+        return n > 0 ? [n] : [];
+      }
+      return amounts(raw, units[field]).filter(n => n > 0 && (field !== "机身重量" || n > 5));
+    }
     if (field === "内存" || field === "存储") {
       const spec = row._spec || identitySpec(row);
       return spec.conflict ? [] : field === "存储" ? spec.storage : spec.memory;
@@ -120,7 +128,86 @@
     }
     return false;
   }
-  function project(row) {
+  function chipModels(row) {
+    const raw = clean(row.处理器型号 || row.处理器 || row.CPU型号).replace(/[®™]/g,"")
+      .replace(/\+(?=Balong)/gi," ").replace(/(\d[s+]?)(?=Gen\s*\d|Elite)/gi,"$1 ")
+      .replace(/(?:更多|点击型号|•|手机性能排行)[^|;]*/g, "");
+    const chips = [];
+    const ram = row._spec?.memory, disk = row._spec?.storage;
+    const other = raw.match(/^(.*?)\((\d+)GB版本为([^)]+)\)/i);
+    const value = other && disk?.length === 1 ? (disk[0] === +other[2] ? other[3] : other[1]) : raw;
+    for (let part of value.split(/[|;，,]|(?:\(\d+GB版本为)/)) {
+      const version = part.match(/\((\d+)GB\s*(?:RAM|内存)版本/i);
+      if (version && ram?.length === 1 && +version[1] !== ram[0]) continue;
+      const gen = part.match(/第([一二三四五六七八九\d])代/);
+      const generation = gen ? Number(gen[1]) || "一二三四五六七八九".indexOf(gen[1]) + 1 : 0;
+      part = part.replace(/至尊版/g," Elite ").replace(/Snapdragon/ig,"骁龙")
+        .replace(/Dimensity/ig,"天玑").replace(/Kirin/ig,"麒麟").replace(/\(for Galaxy\)/ig," for Galaxy");
+      const match = part.match(/(骁龙|天玑|麒麟|Exynos|Helio|Tensor|玄戒|展锐|展讯|Unisoc|MTK?|苹果|Apple|^)(?:\s*)([AGTOP]?\d{1,5}[a-z]?\+?)(?![\d.])/i);
+      if (!match) continue;
+      let prefix = match[1], code = match[2].toUpperCase();
+      if (/^(?:苹果|Apple)?$/i.test(prefix)) {
+        if (!/^A[12]\d$/.test(code)) continue;
+        prefix = "Apple";
+      }
+      if (/^(展锐|展讯|Unisoc)$/i.test(prefix)) prefix = "紫光展锐";
+      if (prefix === "骁龙") code = code.replace("S","s");
+      const tail = part.slice(match.index + match[0].length).trim();
+      const edition = tail.match(/^-?(Elite|Pro|Plus|Ultra|Max|Super)\b/i)?.[1];
+      const suffix = edition ? " " + edition.toLowerCase().replace(/^./, s => s.toUpperCase()) : "";
+      const number = tail.match(/\bGen\s*(\d+)/i)?.[1] || generation;
+      const galaxy = /for Galaxy/i.test(tail) ? " for Galaxy" : "";
+      chips.push(prefix + " " + code + suffix + (number ? " Gen" + number : "") + galaxy);
+    }
+    return unique(chips).join("|");
+  }
+
+  function hasNfc(row) {
+    const direct = parts(row.NFC).filter(Boolean);
+    const claims = ["无线连接","手机类型","感应器","其它性能","连接与共享"].flatMap(key => parts(row[key]))
+      .filter(text => /NFC/i.test(text));
+    const all = direct.concat(claims);
+    return !all.some(text => denied(text) || /选配|部分|仅限|不含|无NFC|未知|待定/i.test(text)) &&
+      (direct.some(text => /^(?:支持|是|有|●|√|true|1)$/i.test(text)) || all.some(text => /NFC/i.test(text)));
+  }
+
+  function magnetic(row, catalog) {
+    const direct = clean(row.磁吸无线充电);
+    const wireless = clean(row.无线充电);
+    const text = [direct,wireless,row.充电,row.充电方式,row.快充协议].map(clean).join("|");
+    if (denied(direct) || /^(?:否|无|不支持|未配备|0|false)$/i.test(wireless) ||
+        /(?:不支持|不具备|无内置|没有|未配备|不含|不带|并非|无)(?:原生|内置)?\s*(?:磁吸|MagSafe|Pixelsnap|无线充电)/i.test(text) ||
+        /Qi\s*2(?:\.\d+)?\s*Ready|(?:需|配合|搭配|通过|戴上|仅限|依赖)[^|;]{0,20}(?:壳|套|贴|磁环)/i.test(text)) return "";
+    const name = fold(modelIdentity({...row,_familyName:""}).name).replace(/\s+/g,"").replace(/^(?:apple\(苹果\)|苹果|apple|google|谷歌)/,"");
+    const brand = fold(row.品牌 || row.brand);
+    const ref = catalog?.find(group => (!brand || group.brands.some(alias => fold(alias) === brand)) &&
+      group.models.some(phone => fold(phone).replace(/\s+/g,"") === name));
+    if (ref) return ref.source;
+    if (/^(?:支持|是|有|●|√|true)$/i.test(direct)) return "规格";
+    return text.split(/[|;，,]/).some(part => !denied(part) && !/壳|贴片|保护套|选配|部分|反向|反充|配件|外设|兼容.*充电器|暂未|不支持/i.test(part) &&
+      /MagSafe|Pixelsnap|磁吸(?:式)?无线(?:快|闪|秒)?充|(?:无线充电|无线快充).{0,6}磁吸|Qi\s*2(?:\.\d+)?\s*MPP/i.test(part)) ||
+      /^(?:支持)?(?:原生|内置)?磁吸(?:式)?(?:充电)?$/i.test(wireless) ? "规格" : "";
+  }
+
+  function fingerprint(row) {
+    const direct = ["指纹类型","指纹识别","指纹识别工艺"].flatMap(key => parts(row[key]));
+    const extra = ["生物识别设计","感应器","特色功能","屏幕"].flatMap(key => parts(row[key]))
+      .filter(s => /指纹/.test(s) && !/防指纹|抗指纹/.test(s));
+    const claims = direct.concat(extra).filter(s => !denied(s) && !/部分|选配|仅限/.test(s))
+      .map(s => s.replace(/非超声波?/g,""));
+    const evidence = claims.join("|").replace(/超声波?(?:距离|接近|测距|传感器)/g, "");
+    const optical = /光学|光电|短焦|薄型光学/.test(evidence);
+    const sound = /超声(?:波)?/.test(evidence);
+    const screen = /屏下|屏内|屏幕指纹|屏幕下|屏上指纹|显示屏指纹/.test(evidence) || optical;
+    const side = /侧面|侧边|侧置|后置|背部|电源键/.test(evidence);
+    const other = side || /电容/.test(evidence);
+    const types = [screen && "屏下", sound && "超声波", optical && "光学", side && "侧边",
+      /电容/.test(evidence) && "电容式"].filter(Boolean);
+    const conflict = sound && (optical || other || direct.concat(extra).some(s => /(?:非|不支持|没有|无)超声/.test(s)));
+    return {label:types.join("|"), allowed:!conflict && (!screen || sound)};
+  }
+
+  function project(row, config) {
     const screen = clean(row.屏幕);
     const screenFields = {
       "屏幕尺寸": /\d+(?:\.\d+)?\s*(?:英寸|吋)/ig,
@@ -140,12 +227,17 @@
         .flatMap(p => amounts(p, units.屏幕刷新率)).filter(n => n >= 1 && n <= 500);
       if (hz.length) row.屏幕刷新率 = unique(hz).map(n => n + "Hz").join("|");
     }
-    const finger = parts(row.指纹识别 || row.生物识别设计);
-    const known = parts(row.指纹类型).filter(s => !denied(s) && !/^(?:-|未知|暂无)$/.test(s));
-    const types = finger.filter(s => !denied(s) && !/部分|选配|仅限/.test(s) &&
-      (row.指纹识别 || s.includes("指纹"))).flatMap(s => s.match(/超声波|光学|侧面|侧边|后置|屏下|屏幕指纹|电容式/g) || []);
-    if (known.length || types.length) row.指纹类型 = unique([...known,...types]).join("|");
-    else if (row.指纹类型) row.指纹类型 = "";
+    if (!readings(row,"机身宽度").length) {
+      const size = clean(row.机身尺寸).match(/^\s*\d+(?:\.\d+)?\s*(?:mm|毫米)?\s*[×x*]\s*(\d+(?:\.\d+)?)\s*(?:mm|毫米)?\s*[×x*]\s*\d+(?:\.\d+)?\s*(?:mm|毫米)?$/i);
+      if (size) row.机身宽度 = size[1] + " mm";
+    }
+    row.处理器型号 = chipModels(row);
+    row._finger = fingerprint(row);
+    row.指纹类型 = row._finger.label;
+    row._nfc = hasNfc(row);
+    if (row._nfc && (!row.NFC || row.NFC === "-")) row.NFC = "支持";
+    row._magnetic = magnetic(row, config?.magneticModels);
+    row.磁吸无线充电 = row._magnetic ? "支持" : "未确认";
     const ram = clean(row.内存).match(/LPDDR[0-9]+[A-Z]*(?:\s*Ultra)?/ig);
     if (ram && !row.内存技术) row.内存技术 = unique(ram).join("|");
     const status = clean(row.销售状态 || row.在售状态 || row.上市状态 || row.是否在售);
@@ -205,7 +297,7 @@
           }
         }
       }
-      project(row);
+      project(row, config);
       return row;
     });
   }
@@ -227,12 +319,16 @@
   }
   function sources(row) {
     const entries = [...(Array.isArray(row.来源记录) ? row.来源记录 : [])];
+    if (row._magnetic?.startsWith("https://")) entries.push({source:"磁吸无线充电依据", url:row._magnetic});
     const info = row._observations;
     if (info?.oem) entries.push({source:"厂商官网",url:info.oem.url,date:info.oem.checkedAt});
     if (Array.isArray(info?.prices)) entries.push(...info.prices);
     return entries.map(item => ({...item, url:/^https:\/\/[a-z0-9.-]+\/[^\s]*$/i.test(item.url) ? item.url : ""}));
   }
   function feature(row, condition) {
+    if (condition.id === "nfc") return row._nfc ?? hasNfc(row);
+    if (condition.id === "magnetic_wireless_charging") return Boolean(row._magnetic ?? magnetic(row));
+    if (condition.id === "ultrasonic_only") return (row._finger || fingerprint(row)).allowed;
     const states = [];
     const charging = /charging|reverse_wireless/.test(condition.id);
     for (const key of condition.fields || []) {

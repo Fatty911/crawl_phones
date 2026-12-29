@@ -28,8 +28,20 @@ state.config = config;
 initializeRows(rows,observations);
 const selected = new Set(getFilteredRows());
 const groups = groupRowsByModel([...selected]);
-assert(groups.length > 0 && groups.reduce((n,g) => n + g.rows.length,0) === selected.size,"默认筛选或型号分组异常");
-const example = [...selected].find(row => row.品牌 && row.品牌 !== "-");
+assert.equal(groups.reduce((n,g) => n + g.rows.length,0),selected.size,"默认筛选或型号分组异常");
+assert.equal(state.rangeFilters.width?.max,"71");
+for (const id of ["magnetic_wireless_charging","nfc","ultrasonic_only"]) assert.equal(state.featureFilters[id],true);
+const core = context.window.PhoneCore;
+const sample = {机身宽度:"71 mm", 无线充电:"磁吸无线充电", NFC:"支持", 指纹识别:"屏下超声波指纹"};
+for (const change of [{}, {机身宽度:"71.1 mm"}, {无线充电:"支持 Qi2 Ready"}, {NFC:"不支持"}, {指纹识别:"屏下光学指纹"}]) {
+  const [probe] = core.prepareRows([{...sample,...change}],config);
+  assert.equal(core.matchesFilters(probe,config,state),!Object.keys(change).length,"默认条件边界错误");
+}
+state.rangeFilters = {};
+state.featureFilters = {};
+const unfiltered = getFilteredRows();
+assert(unfiltered.length > 0 && groupRowsByModel(unfiltered).length > 0, "清空筛选后无可用型号");
+const example = unfiltered.find(row => row.品牌 && row.品牌 !== "-");
 assert(example,"缺少可筛选品牌");
 state.columnFilters = {"品牌":{operator:"equals",value:example.品牌}};
 const exact = getFilteredRows();

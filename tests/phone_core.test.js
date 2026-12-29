@@ -7,7 +7,9 @@ const {createHash} = require("node:crypto");
 const root = path.resolve(__dirname,"..");
 const site = path.join(root,"docs","phones");
 const read = file => fs.readFileSync(file,"utf8").replaceAll("\r\n","\n");
-const config = JSON.parse(read(path.join(site,"filter_conditions.json")));
+const published = JSON.parse(read(path.join(site,"filter_conditions.json")));
+const legacy = JSON.parse(read(path.join(__dirname,"fixtures","phone_legacy_conditions.json")));
+const config = {...published, conditions:[...published.conditions,...legacy]};
 const lock = JSON.parse(read(path.join(root,"config","cars-core.lock.json")));
 const sandbox = vm.createContext({window:{}});
 for (const file of [path.join(root,"scripts","cars_data_core.py"), path.join(site,"catalogue.js")]) {
@@ -71,3 +73,31 @@ assert.equal(suspect.价格,undefined);
 assert.equal(suspect.字段证据.待核报价.值.价格,"4599");
 assert.equal(core.sources(suspect)[0].price,"");
 assert.equal(core.sources({来源记录:[{url:"javascript:alert(0)"}]})[0].url,"");
+assert.deepEqual(published.centerConditionGroups.map(g=>g.conditionIds),[
+  ["width","magnetic_wireless_charging","nfc"],["chip","weight","ultrasonic_only"]
+]);
+const prepared = row => core.prepareRows([row],published)[0];
+const testFeature = (id, row) => core.matchesFilters(prepared(row),published,{featureFilters:{[id]:true}});
+for (const row of [{型号:"谷歌Pixel 10 Pro XL(256GB)"},{型号:"HMD Skyline"},{型号:"苹果iPhone 17e"},
+    {无线充电:"支持磁吸无线充电"},{无线充电:"15W MagSafe 无线充电"}]) {
+  assert.equal(testFeature("magnetic_wireless_charging",row),true,JSON.stringify(row));
+}
+for (const row of [{型号:"Pixel 10a"},{型号:"苹果iPhone 16e"},{无线充电:"支持 Qi2"},
+    {无线充电:"Qi2 Ready，需搭配磁吸保护壳"},{充电:"支持磁吸有线充电"},{无线充电:"不支持 MagSafe"},{无线充电:"50W",感应器:"霍尔磁吸外设识别"}]) {
+  assert.equal(testFeature("magnetic_wireless_charging",row),false,JSON.stringify(row));
+}
+for (const [value,yes] of [["屏下光学指纹",false],["光电屏幕指纹",false],["屏幕指纹",false],
+  ["屏下超声指纹",true],["侧边指纹",true],["背部指纹",true],["无",true],["",true]]) {
+  assert.equal(testFeature("ultrasonic_only",{指纹识别:value}),yes,value);
+}
+assert.equal(testFeature("ultrasonic_only",{指纹识别:"屏幕指纹识别",感应器:"超声距离传感器"}),false);
+assert.equal(testFeature("ultrasonic_only",{指纹识别工艺:"屏下超声波指纹",感应器:"屏下光学指纹传感器"}),false);
+assert.equal(testFeature("nfc",{无线连接:"红外线,NFC"}),true);
+assert.equal(testFeature("nfc",{无线连接:"NFC",NFC:"不支持"}),false);
+for (const [spec,expected] of [["152×71×8.15mm",71],["×7.94mm",null],["154x71.5x7.5 mm",71.5]]) {
+  assert.equal(core.number(prepared({机身尺寸:spec}),"机身宽度"),expected);
+}
+assert.equal(core.number(prepared({机身重量:"5G 版 192克"}),"机身重量"),192);
+assert.equal(prepared({处理器:"高通 骁龙8 Gen3更多高通骁龙8 Gen3手机>|3.4GHz|八核"}).处理器型号,"骁龙 8 Gen3");
+assert.equal(prepared({处理器:"联发科(MTK)•查看所有手机|3.4GHz|八核"}).处理器型号,"");
+assert.equal(prepared({处理器:"麒麟9030(12GB RAM版本)；麒麟9030 Pro(16GB RAM版本)",内存:"16GB"}).处理器型号,"麒麟 9030 Pro");
