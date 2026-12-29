@@ -1560,14 +1560,16 @@ def derive_body_size(row):
 def derive_body_width(row):
     if has_positive_value(row.get('机身宽度')):
         value = clean_value(row.get('机身宽度'))
-        number = first_number_text(value)
-        return f"{number} mm" if number else value
+        values = set(re.findall(r'(\d+(?:\.\d+)?)\s*(?:mm|毫米)', value, re.I))
+        if len(values) == 1:
+            return f"{values.pop()} mm"
+        return f"{value} mm" if re.fullmatch(r'\d+(?:\.\d+)?', value) else value
 
-    size = row.get('机身尺寸')
-    numbers = parse_numbers(size)
-    if len(numbers) >= 2:
-        return f"{numbers[1]:g} mm"
-    return ''
+    size = unicodedata.normalize("NFKC", str(row.get('机身尺寸') or ''))
+    widths = set(re.findall(
+        r'(?<![\d.])\d{2,3}(?:\.\d+)?\s*(?:mm|毫米)?\s*[x×*]\s*(\d{2,3}(?:\.\d+)?)\s*(?:mm|毫米)?'
+        r'\s*[x×*]\s*\d{1,2}(?:\.\d+)?\s*(?:mm|毫米|$)', size, re.I))
+    return f"{widths.pop()} mm" if len(widths) == 1 else ''
 
 
 def derive_camera_summary(row):

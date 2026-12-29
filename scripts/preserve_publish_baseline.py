@@ -30,6 +30,7 @@ from verify_publish_superset import (
 )
 from phone_history import reassess
 from phone_archive import Archive
+from phone_recheck import archive_width
 
 
 def preserve_baseline(
@@ -118,6 +119,7 @@ def preserve_baseline(
             row["来源记录"] = [source_record(source, row if len(sources) == 1 else {}) for source in sources]
         set_identity(row)
         reassess(row, archive)
+        archive_width(row, archive)
         if row.get("交叉验证差异") not in (None, "-"):
             row["交叉验证差异"] = _strip_residue(str(row["交叉验证差异"]))
     return merged, [identity_key(row) for row in missing_rows]

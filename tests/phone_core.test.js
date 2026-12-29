@@ -83,6 +83,8 @@ for (const row of [{型号:"谷歌Pixel 10 Pro XL(256GB)"},{型号:"HMD Skyline"
   assert.equal(testFeature("magnetic_wireless_charging",row),true,JSON.stringify(row));
 }
 for (const row of [{型号:"Pixel 10a"},{型号:"苹果iPhone 16e"},{无线充电:"支持 Qi2"},
+    {品牌:"苹果",型号:"苹果iPhone 16e(128GB)",无线充电:"支持MagSafe无线充电"},
+    {型号:"Pixel 10a",磁吸无线充电:"支持"},{品牌:"HMD",型号:"HMD Touch",无线充电:"磁吸无线充电"},
     {无线充电:"Qi2 Ready，需搭配磁吸保护壳"},{充电:"支持磁吸有线充电"},{无线充电:"不支持 MagSafe"},{无线充电:"50W",感应器:"霍尔磁吸外设识别"}]) {
   assert.equal(testFeature("magnetic_wireless_charging",row),false,JSON.stringify(row));
 }
@@ -98,6 +100,25 @@ for (const [spec,expected] of [["152×71×8.15mm",71],["×7.94mm",null],["154x71
   assert.equal(core.number(prepared({机身尺寸:spec}),"机身宽度"),expected);
 }
 assert.equal(core.number(prepared({机身重量:"5G 版 192克"}),"机身重量"),192);
+const suspectWidth = prepared({机身尺寸:"146.5×68.1×9.1mm",屏幕:"6.78英寸|AMOLED"});
+assert.equal(core.number(suspectWidth,"机身宽度"),null);
+assert.equal(suspectWidth.机身宽度,"68.1 mm");
+assert.equal(core.evidence(suspectWidth)[0].status,"待核");
+assert.equal(core.number(prepared({机身尺寸:"146.5×68.1×9.1mm",屏幕:"折叠内屏 7.8英寸"}),"机身宽度"),68.1);
 assert.equal(prepared({处理器:"高通 骁龙8 Gen3更多高通骁龙8 Gen3手机>|3.4GHz|八核"}).处理器型号,"骁龙 8 Gen3");
 assert.equal(prepared({处理器:"联发科(MTK)•查看所有手机|3.4GHz|八核"}).处理器型号,"");
 assert.equal(prepared({处理器:"麒麟9030(12GB RAM版本)；麒麟9030 Pro(16GB RAM版本)",内存:"16GB"}).处理器型号,"麒麟 9030 Pro");
+for (const [chip, expected] of [["麒麟9030Pro","麒麟 9030 Pro"],["天玑8400Ultra","天玑 8400 Ultra"],
+  ["天玑9400Max","天玑 9400 Max"],["A19Pro","Apple A19 Pro"],["骁龙8EliteGen5","骁龙 8 Elite Gen5"]]) {
+  assert.equal(prepared({处理器:chip}).处理器型号,expected);
+}
+const official = {型号:"甲(12GB/256GB)", 型号键:"a", 版本键:"a|12+256", 指纹识别工艺:"屏下超声波指纹",
+  _官网核验:{key:"a|12+256",scope:"SKU",url:"https://www.oneplus.com/cn/demo/specs",fields:{
+    指纹识别:{官网:"屏下光学指纹",原值:{感应器:"屏下光学指纹"},状态:"官网支持 感应器"},
+    机身宽度:{官网:"71.5mm",原值:{},状态:"官网补证"}
+  }}};
+assert.equal(testFeature("ultrasonic_only",official),false);
+assert.equal(core.number(prepared(official),"机身宽度"),71.5);
+assert.equal(core.number(prepared({...official,型号:"甲(16GB/512GB)",版本键:"a|16+512"}),"机身宽度"),null);
+assert.ok(core.evidence(prepared(official)).some(item=>item.status==="官网支持 感应器"));
+assert.ok(core.sources(prepared(official)).some(item=>item.url===official._官网核验.url));

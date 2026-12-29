@@ -70,6 +70,7 @@
   }
   function readings(row, field) {
     const raw = clean(row[field]);
+    if (field === "机身宽度" && row._sizeConflict) return [];
     if (field === "机身宽度" || field === "机身重量") {
       if (/^(?:约\s*)?\d+(\.\d+)?$/.test(raw)) {
         const n = Number(raw.replace(/^约\s*/, ""));
@@ -130,7 +131,8 @@
   }
   function chipModels(row) {
     const raw = clean(row.处理器型号 || row.处理器 || row.CPU型号).replace(/[®™]/g,"")
-      .replace(/\+(?=Balong)/gi," ").replace(/(\d[s+]?)(?=Gen\s*\d|Elite)/gi,"$1 ")
+      .replace(/\+(?=Balong)/gi," ").replace(/(\d[s+]?)(?=Gen\s*\d|Elite|Pro|Ultra|Plus|Max|Super)/gi,"$1 ")
+      .replace(/Elite(?=Gen\d)/gi,"Elite ")
       .replace(/(?:更多|点击型号|•|手机性能排行)[^|;]*/g, "");
     const chips = [];
     const ram = row._spec?.memory, disk = row._spec?.storage;
@@ -183,6 +185,8 @@
     const ref = catalog?.find(group => (!brand || group.brands.some(alias => fold(alias) === brand)) &&
       group.models.some(phone => fold(phone).replace(/\s+/g,"") === name));
     if (ref) return ref.source;
+    if (/^(?:iphone|pixel|hmd)/.test(name) ||
+        catalog?.some(group => group.brands.some(alias => fold(alias) === brand))) return "";
     if (/^(?:支持|是|有|●|√|true)$/i.test(direct)) return "规格";
     return text.split(/[|;，,]/).some(part => !denied(part) && !/壳|贴片|保护套|选配|部分|反向|反充|配件|外设|兼容.*充电器|暂未|不支持/i.test(part) &&
       /MagSafe|Pixelsnap|磁吸(?:式)?无线(?:快|闪|秒)?充|(?:无线充电|无线快充).{0,6}磁吸|Qi\s*2(?:\.\d+)?\s*MPP/i.test(part)) ||
@@ -231,10 +235,23 @@
       const size = clean(row.机身尺寸).match(/^\s*\d+(?:\.\d+)?\s*(?:mm|毫米)?\s*[×x*]\s*(\d+(?:\.\d+)?)\s*(?:mm|毫米)?\s*[×x*]\s*\d+(?:\.\d+)?\s*(?:mm|毫米)?$/i);
       if (size) row.机身宽度 = size[1] + " mm";
     }
+    const widths = readings(row, "机身宽度");
+    const diagonals = readings(row, "屏幕尺寸");
+    const lengths = amounts(row.机身长度, units.机身宽度);
+    const dimensions = clean(row.机身尺寸).match(/^(\d{2,3}(?:\.\d+)?)\s*(?:mm|毫米)?\s*[×x*]/i);
+    if (!lengths.length && dimensions) lengths.push(Number(dimensions[1]));
+    if (widths.length === 1 && lengths.length === 1 && diagonals.length === 1 &&
+        !/折叠|展开|内屏|外屏|fold|flip/i.test([row.型号,row.机身尺寸,row.屏幕,row.手机类型].join("|")) &&
+        !row._官网核验?.fields?.机身宽度 && diagonals[0] * 25.4 > Math.hypot(lengths[0],widths[0]) + 2) {
+      row._sizeConflict = true;
+      row.尺寸核对 = "屏幕对角线超过机身对角线，宽度待核";
+    }
     row.处理器型号 = chipModels(row);
-    row._finger = fingerprint(row);
+    const official = row._官网核验?.fields;
+    const verifiedFinger = official?.指纹识别?.官网;
+    row._finger = verifiedFinger && verifiedFinger !== "屏下指纹" ? fingerprint({指纹识别:verifiedFinger}) : fingerprint(row);
     row.指纹类型 = row._finger.label;
-    row._nfc = hasNfc(row);
+    row._nfc = official?.NFC ? official.NFC.官网 === "支持" : hasNfc(row);
     if (row._nfc && (!row.NFC || row.NFC === "-")) row.NFC = "支持";
     row._magnetic = magnetic(row, config?.magneticModels);
     row.磁吸无线充电 = row._magnetic ? "支持" : "未确认";
@@ -297,6 +314,20 @@
           }
         }
       }
+      const audit = row._官网核验;
+      if (audit && !spec.conflict && audit.key && audit.key === key &&
+          audit.scope === (row.版本键 ? "SKU" : "型号") && audit.fields) {
+        for (const field of ["机身宽度","机身重量","屏幕尺寸","屏幕分辨率","屏幕刷新率","处理器","指纹识别","NFC","电池","有线充电","无线充电","内存类型","存储类型"]) {
+          const official = audit.fields[field]?.官网;
+          if (!official || (field === "指纹识别" && official === "屏下指纹" && row.指纹识别)) continue;
+          if (field === "电池") row.电池典型容量 = official;
+          if (field === "无线充电" && /磁吸|MagSafe|Pixelsnap/i.test(clean(row.无线充电))) continue;
+          row[field] = official;
+        }
+      } else if (audit) {
+        delete row._官网核验;
+        delete row.官网核验;
+      }
       project(row, config);
       return row;
     });
@@ -311,6 +342,20 @@
       const accepted = Object.hasOwn(oem,field) && (row[field] === oem[field] || (field === "屏幕" && row.屏幕尺寸 === oem[field]));
       return {field, status: accepted ? "官网核对" : note?.状态 || "待核", values};
     });
+    const audit = row._官网核验;
+    if (audit) {
+      for (const [key, note] of Object.entries(audit.fields)) {
+        const values = Object.entries(note.原值).map(([source,value]) => ({source,value}));
+        values.push({source:"厂商官网",value:note.官网});
+        list.unshift({field:key + "（" + audit.scope + "）", status:note.状态, values});
+      }
+    }
+    if (row._宽度补证?.版本 && row._宽度补证.版本 === row.版本键) {
+      list.push({field:"机身宽度",status:"历史补证",values:[{source:row._宽度补证.来源,value:row._宽度补证.原值}]});
+    }
+    if (row._sizeConflict) list.unshift({field:"机身宽度",status:"待核",values:[
+      {source:"原值",value:row.机身宽度},{source:"尺寸核对",value:row.尺寸核对}
+    ]});
     if (row.版本核对) list.unshift({field:"版本",status:"冲突",values:[{source:"型号",value:row.型号},{source:"规格",value:[row.内存,row.存储].join(" / ")}]});
     if (!Object.keys(fields).length && row.交叉验证差异 && row.交叉验证差异 !== "-") {
       list.push({field:"原始差异",status:"待核",values:[{source:row.数据来源,value:row.交叉验证差异}]});
@@ -320,6 +365,7 @@
   function sources(row) {
     const entries = [...(Array.isArray(row.来源记录) ? row.来源记录 : [])];
     if (row._magnetic?.startsWith("https://")) entries.push({source:"磁吸无线充电依据", url:row._magnetic});
+    if (row._官网核验) entries.push({source:"厂商官网（" + row._官网核验.scope + "）",url:row._官网核验.url,date:row._官网核验.checkedAt});
     const info = row._observations;
     if (info?.oem) entries.push({source:"厂商官网",url:info.oem.url,date:info.oem.checkedAt});
     if (Array.isArray(info?.prices)) entries.push(...info.prices);

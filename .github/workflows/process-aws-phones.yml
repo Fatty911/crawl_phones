@@ -90,7 +90,9 @@ jobs:
           fi
           touch site/.nojekyll
           python scripts/phone_observations.py --input site/data/latest.json --output site/data/phone_observations.json \
-            --previous /tmp/cnb-verified-baseline-site/data/phone_observations.json --collected raw-batch/oem.json
+            --previous /tmp/cnb-verified-baseline-site/data/phone_observations.json --collected raw-batch/oem.json \
+            --audit-csv "site/data/merged_phones_$MERGE_DATE.csv"
+          python scripts/verify_publish_superset.py /tmp/phones-pages-baseline.json site/data/latest.json
           python scripts/phone_manifest.py site "$MERGE_DATE" raw-batch/provenance.json
           node scripts/check_phone_pages.js site --report /tmp/cnb-verified-baseline-site/data/phone-gaps.json
           python -c "from scripts.prepare_cnb_pages import phone_inventory; phone_inventory('site')"

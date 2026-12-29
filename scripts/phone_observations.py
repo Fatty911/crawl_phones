@@ -17,8 +17,10 @@ import requests
 from bs4 import BeautifulSoup
 
 if __package__:
+    from . import phone_manufacturer
     from .merge_phones import SOURCE_HOSTS, version_key
 else:
+    import phone_manufacturer
     from merge_phones import SOURCE_HOSTS, version_key
 
 
@@ -182,6 +184,8 @@ def quote(record, today):
 
 
 def collected_evidence(collected, catalog, now):
+    if "manufacturer" in collected:
+        phone_manufacturer.validate(collected["manufacturer"], now)
     entries = {entry["url"]: entry for entry in catalog.values()}
     fresh, pending = collected["fresh"], collected["pending"]
     if set(fresh) & set(pending) or set(fresh) | set(pending) != entries.keys():
@@ -239,7 +243,12 @@ def observe(rows, previous, now, budget=60, fetch=download, *, collected=None):
                 evidence = dict(old, cached=True)
         if evidence:
             output.setdefault(key, {"prices": []})["oem"] = evidence
-    return {"schema": 1, "checkedAt": now.isoformat(), "rows": output, "pending": pending}
+    result = {"schema": 1, "checkedAt": now.isoformat(), "rows": output, "pending": pending}
+    if collected is not None:
+        result["manufacturer"] = phone_manufacturer.reconcile(
+            rows, (previous or {}).get("manufacturer", {}),
+            collected.get("manufacturer", {"fresh": {}, "pending": {}}), now)
+    return result
 
 
 def main():
@@ -248,6 +257,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--previous", type=Path)
     parser.add_argument("--collected", type=Path)
+    parser.add_argument("--audit-csv", type=Path)
     parser.add_argument("--date", type=date.fromisoformat)
     parser.add_argument("--budget-seconds", type=float, default=60)
     args = parser.parse_args()
@@ -262,6 +272,9 @@ def main():
         raise ValueError("manufacturer batch must be an object")
     result = observe(json.loads(args.input.read_text(encoding="utf-8")), previous, now, args.budget_seconds,
                      collected=collected)
+    if args.audit_csv:
+        from phone_recheck import publish
+        publish(args.input, args.audit_csv, result)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     temp = args.output.with_suffix(".json.tmp")
     temp.write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

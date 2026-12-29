@@ -1,0 +1,22 @@
+{
+  "sources": {
+    "vivo": ["m.vivo.com.cn", "www.vivo.com.cn"],
+    "iQOO": ["m.vivo.com.cn", "www.vivo.com.cn", "www.iqoo.com"],
+    "荣耀": ["www.honor.com"],
+    "华为": ["consumer.huawei.com"],
+    "OPPO": ["www.oppo.com"],
+    "一加": ["www.oneplus.com", "www.oppo.com"],
+    "真我": ["www.realme.com"],
+    "小米": ["www.mi.com"],
+    "红米": ["www.mi.com"],
+    "苹果": ["support.apple.com", "www.apple.com.cn"],
+    "魅族": ["www.meizu.com"],
+    "努比亚": ["www.nubia.com"],
+    "三星": ["www.samsung.com.cn"],
+    "摩托罗拉": ["item.lenovo.com.cn"]
+  },
+  "maxModels": 24,
+  "productionModels": 220,
+  "maxSeconds": 150,
+  "cacheDays": 30
+}

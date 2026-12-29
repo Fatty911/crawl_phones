@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from phone_batch import CONFIG, ROOT, SHANGHAI, SOURCES, encode, validate_rows
+from phone_manufacturer import collect as collect_manufacturers
 from phone_observations import download, load_catalog, refresh
 
 
@@ -91,7 +92,9 @@ def collect(args, work):
         jobs = {source: pool.submit(source_batch, work, source, args) for source in SOURCES}
         entries = {entry["url"]: entry for entry in load_catalog().values()}
         fresh, pending = refresh(entries, 60, datetime.now(SHANGHAI), download)
-        data = {"oem": {"fresh": fresh, "pending": pending}}
+        brand_checks = collect_manufacturers(args["baseline"], args.get("manufacturerHistory", {}),
+                                             download, datetime.now(SHANGHAI), args["mode"])
+        data = {"oem": {"fresh": fresh, "pending": pending, "manufacturer": brand_checks}}
         codes, progress = {}, {}
         for source, job in jobs.items():
             data[source], codes[source], progress[source] = job.result()

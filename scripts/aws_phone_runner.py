@@ -41,10 +41,12 @@ def collect(api, mode):
         prepare(work / "verified-site.zip", work / "manifest.json", site)
         phone_inventory(site)
         gaps = site / "data/phone-gaps.json"
+        previous = site / "data/phone_observations.json"
+        history = json.loads(previous.read_bytes()).get("manufacturer", {}).get("history", {}) if previous.exists() else {}
         state = json.loads(CURSOR.read_bytes())
         tag = datetime.now(timezone.utc).strftime(FORMAT)
         payload = {"state": state, "mode": mode, "tag": tag, "baseline": json.loads((site / "data/latest.json").read_bytes()),
-                   "gaps": json.loads(gaps.read_bytes()) if gaps.exists() else None}
+                   "manufacturerHistory": history, "gaps": json.loads(gaps.read_bytes()) if gaps.exists() else None}
         output = subprocess.run(isolated_command(mode), input=encode(payload), stdout=subprocess.PIPE, check=True)
         batch = json.loads(output.stdout)
         stage = work / "stage"
